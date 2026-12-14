@@ -84,8 +84,10 @@ fn each_mode_keys_its_own_glyphs_and_changes_the_pixels() {
     assert!(new_on > 0 && new_off > 0, "every mode rasterises its own glyphs: {new_on} {new_off}");
     assert_eq!(again, 0, "switching back reuses the mode's glyphs");
     assert!(ink_off < ink_on, "Off has no dilation: {ink_off} < {ink_on}");
-    // Same CoreGraphics pen steps; On's dilation can widen a glyph's box by a pixel to the left.
-    assert!(x_on.iter().zip(&x_off).all(|(a, b)| (a - b).abs() <= 1.0), "both modes floor pens to the same CoreGraphics steps: {x_on:?} {x_off:?}");
+    // The same pens within a pixel: On's CoreGraphics steps, and Off's the same steps or (on
+    // Apple platforms) Chromium's quarters; On's dilation can widen a glyph's box by a pixel to
+    // the left.
+    assert!(x_on.iter().zip(&x_off).all(|(a, b)| (a - b).abs() <= 1.0), "both modes place pens within a pixel of each other: {x_on:?} {x_off:?}");
 }
 
 /// On macOS and iOS every mode draws coverage as is, as CoreText with smoothing off and
@@ -226,5 +228,83 @@ fn linux_grayscale_and_outline_modes_take_linux_gamma_while_windows_and_apple_ke
         for mode in [FontSmoothing::On, FontSmoothing::Windfoil] {
             assert_eq!(coverage_exponent(mode, white, apple, windows), 1.0, "{mode:?} ({apple}, {windows})");
         }
+    }
+}
+
+/// The pen Chromium draws a glyph at on a Mac: Skia rounds it to the nearest quarter device
+/// pixel (`floor(x * 4 + 0.5) / 4`) and rasterises all four phases.
+fn chromium_quarter(x: f32) -> f32 { (x * 4.0 + 0.5).floor() / 4.0 }
+
+/// Where `FontSmoothing::Off` places a pen at `x` device px and `ppem`, in device px.
+fn off_pen(text: &mut TextSystem, x: f32, ppem: f32) -> f32 {
+    let quarters = text.quarter_pens();
+    let ([fx, _], [subpx, _]) = crate::atlas::glyph_emit::place([x, 0.0], ppem, [0.0; 2], quarters);
+    fx + subpx as f32 / PHASES
+}
+
+/// `-webkit-font-smoothing: antialiased` text in a Mac's browser (`Off` on Apple platforms)
+/// sits where Chromium puts it: the nearest quarter pixel at every size, stepping at 1/8, 3/8,
+/// 5/8 and 7/8, not on CoreGraphics' coarser steps (halves at 22 and 26 ppem, wholes at 44).
+/// Elsewhere `Off` keeps CoreGraphics' steps.
+#[test]
+fn off_pens_round_to_chromiums_quarters_on_apple_platforms() {
+    let mut text = TextSystem::default();
+    text.set_font_smoothing(FontSmoothing::Off);
+    for ppem in [14.0, 22.0, 26.0, 44.0] {
+        let mut phases = std::collections::BTreeSet::new();
+        // 64 pens, 1/32 px apart, across two whole pixels.
+        for i in 0..64 {
+            let x = 352.0 + i as f32 / 32.0;
+            let pen = off_pen(&mut text, x, ppem);
+            if apple_coverage() {
+                assert_eq!(pen, chromium_quarter(x), "pen {x} at {ppem} ppem");
+                phases.insert((pen.fract() * 4.0) as u8);
+            } else {
+                let (fx, subpx) = glyph_x(x, ppem);
+                assert_eq!(pen, fx + subpx as f32 / PHASES, "pen {x} at {ppem} ppem keeps CoreGraphics' steps");
+            }
+        }
+        if apple_coverage() {
+            assert_eq!(phases.len(), 4, "all four quarter phases at {ppem} ppem: {phases:?}");
+        }
+    }
+    // `On` keeps CoreGraphics' own quantisation: native macOS text, measured.
+    text.set_font_smoothing(FontSmoothing::On);
+    let quarters = text.quarter_pens();
+    assert!(!quarters || !cfg!(target_os = "macos"), "On keeps CoreGraphics' steps on macOS");
+}
+
+/// The same through the drawn quads: one `l` at 13 px and 2× (26 ppem) stepped by 1/32 device
+/// px draws one mask per quarter, four distinct masks a pixel, a new mask exactly at each
+/// eighth, and the same four a pixel later, one pixel to the right.
+#[test]
+fn off_draws_four_masks_a_pixel_stepping_at_the_eighths_on_apple_platforms() {
+    if !apple_coverage() {
+        return;
+    }
+    let mut text = TextSystem::default();
+    text.set_font_smoothing(FontSmoothing::Off);
+    let mut at = |x: f32| {
+        let mut out = Vec::new();
+        text.glyphs("l", TextStyle::new(13.0, 400.0), 2.0, [x, 0.0], &mut out);
+        assert_eq!(out.len(), 1, "one glyph at {x}");
+        (out[0].atlas_uv(), out[0].atlas_page(), out[0].rect[0])
+    };
+    let mut masks = Vec::new();
+    for i in 0..64 {
+        let x = 200.0 + i as f32 / 32.0;
+        masks.push((x, at(x)));
+    }
+    for pair in masks.windows(2) {
+        let ((_, a), (x, b)) = (pair[0], pair[1]);
+        let step = (x.fract() * 8.0).round() as u32 % 2 == 1 && ((x.fract() * 32.0).round() as u32).is_multiple_of(4);
+        assert_eq!(a != b, step, "the mask changes at {x} only on an odd eighth: {a:?} {b:?}");
+    }
+    let first: std::collections::BTreeSet<_> = masks[..32].iter().map(|(_, (uv, page, _))| (uv[0] as u32, uv[1] as u32, *page)).collect();
+    assert_eq!(first.len(), 4, "four quarter masks a pixel");
+    for i in 0..32 {
+        let ((_, (uv0, p0, x0)), (_, (uv1, p1, x1))) = (masks[i], masks[i + 32]);
+        assert_eq!((uv0, p0), (uv1, p1), "a pixel later the same mask");
+        assert_eq!(x1, x0 + 1.0, "one pixel to the right");
     }
 }

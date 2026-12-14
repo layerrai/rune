@@ -232,7 +232,7 @@ impl TextSystem {
         let windfoil = self.smoothing.look().is_some();
         let radius = if direct_write { 0.0 } else { self.apple.radius(ink, font_size) * if windfoil { outline::TEXT_WEIGHT } else { 1.0 } };
         let gamma = self.windows.bucket(ink);
-        let ([fx, fy], [subpx, subpy]) = place(at, font_size, self.glide, direct_write || windfoil);
+        let ([fx, fy], [subpx, subpy]) = place(at, font_size, self.glide, self.quarter_pens());
         let key = GlyphKey {
             font: font.data.id(),
             index: font.index,
@@ -450,7 +450,7 @@ pub(crate) const WINDFOIL_KEY: u8 = 0x40;
 /// Where a glyph with its resting pen at `at` draws at `ppem` device px, gliding by `glide`: its
 /// quad's whole-pixel pen and its x phase (sixtieths, [`coretext_match::PHASES`]) and y phase
 /// ([`GLIDE_PHASES`] a pixel). Pens sit on CoreGraphics' subpixel steps, or on Skia's quarters
-/// when `skia` (DirectWrite). Adding the quantised glide on top of the resting pen keeps each
+/// when `skia` ([`TextSystem::quarter_pens`]). Adding the quantised glide on top of the resting pen keeps each
 /// glyph continuous at glide start/end and visits at most [`GLIDE_PHASES`] phases per axis.
 pub(crate) fn place(at: [f32; 2], ppem: f32, glide: [f32; 2], skia: bool) -> ([f32; 2], [u8; 2]) {
     let (rx, r_subpx) = if skia { windows::glyph_x(at[0]) } else { coretext_match::glyph_x(at[0], ppem) };

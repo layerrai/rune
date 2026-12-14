@@ -44,9 +44,14 @@ impl TextSystem {
         self.smoothing.look().is_some() && self.atlas.outlines.support() != outline::Support::Unavailable
     }
 
-    /// Whether pens sit on quarter pixels (Skia's) rather than CoreGraphics' steps.
+    /// Whether pens sit on quarter pixels (Skia's) rather than CoreGraphics' steps: DirectWrite
+    /// and the outline modes, and `Off` on Apple platforms, where it stands for a Mac browser's
+    /// `-webkit-font-smoothing: antialiased` text and Chromium rounds each pen to the nearest
+    /// quarter pixel at every size.
     pub(crate) fn quarter_pens(&mut self) -> bool {
-        self.direct_write() || self.smoothing.look().is_some()
+        self.direct_write()
+            || self.smoothing.look().is_some()
+            || (self.smoothing == FontSmoothing::Off && super::coretext_match::apple_coverage())
     }
 
     /// Whether glyphs in this mode sit on whole-pixel pens: a TrueType-hinted outline's

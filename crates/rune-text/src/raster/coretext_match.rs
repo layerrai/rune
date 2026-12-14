@@ -10,8 +10,9 @@ use super::macos::smoothing::ApplePipeline;
 /// The default is [`FontSmoothing::On`] on macOS and in a Mac's browser, and
 /// [`FontSmoothing::WindfoilChromium`] everywhere else (Windows, Linux, iOS, the web); every mode
 /// can be chosen on every OS. `On` and `Off` work on any OS (they are arithmetic on outlines, not
-/// calls into CoreText): both floor pens to CoreGraphics' subpixel steps (`quantisation_steps`),
-/// flatten curves and hint small sizes as CoreGraphics does. Windows blend in sRGB-encoded space,
+/// calls into CoreText): both flatten curves and hint small sizes as CoreGraphics does. `On`
+/// floors pens to CoreGraphics' subpixel steps (`quantisation_steps`); so does `Off`, except on
+/// Apple platforms, where it puts them on Chromium's quarter pixels. Windows blend in sRGB-encoded space,
 /// as CoreGraphics does, unless the app sets `App::srgb_blend`.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -24,8 +25,10 @@ pub enum FontSmoothing {
     On,
     /// Text that matches CoreText with font smoothing off, which is what macOS browsers draw
     /// for `-webkit-font-smoothing: antialiased`: the pipeline without the dilation
-    /// ([`ApplePipeline::UNSMOOTHED`]). Lighter than `On`. Linux and the web other than a Mac's
-    /// browser drew with it before `Windfoil`.
+    /// ([`ApplePipeline::UNSMOOTHED`]). Lighter than `On`. On macOS and iOS (and in their
+    /// browsers) pens sit where Chromium puts them there, on the nearest quarter pixel
+    /// (`floor(x * 4 + 0.5) / 4`) at every size, not on CoreGraphics' coarser steps. Linux and
+    /// the web other than a Mac's browser drew with it before `Windfoil`.
     Off,
     /// Text that matches Chromium's on Windows: DirectWrite rasterises each glyph as Skia asks it
     /// to (the rendering mode the font's `gasp` table picks, its hints, grayscale antialiasing),
