@@ -271,9 +271,33 @@ impl RuntimeCore {
     #[inline]
     pub(in crate::runtime) fn hit_contains(&self, id: NodeId, r: [f32; 4], x: f32, y: f32) -> bool {
         if self.paint.turn_scratch.is_empty() {
-            return contains(r, x, y);
+            return contains(r, x, y) && self.hit_corners(id, x, y);
         }
         self.hit_contains_turned(id, r, x, y)
+    }
+
+    /// [`crate::El::hit_rounded`]: false when window point (`x`, `y`) lies in a corner, outside
+    /// the drawn radius, of node `id` or of an ancestor that rounds its subtree's hits.
+    fn hit_corners(&self, id: NodeId, x: f32, y: f32) -> bool {
+        self.tree.node_index.get(&id).is_none_or(|&i| self.inside_rounded(i, x, y))
+    }
+
+    /// [`Self::hit_corners`] by node index.
+    pub(in crate::runtime) fn inside_rounded(&self, i: usize, x: f32, y: f32) -> bool {
+        let mut at = Some(i);
+        while let Some(j) = at {
+            let n = &self.tree.nodes[j];
+            if n.focus.hit_rounded
+                && let Some(p) = self.scene.presented(n.id)
+            {
+                let scale = self.paint.inh_scratch.get(j).map_or(1.0, |h| h.scale);
+                if !inside_corners(self.drawn_edges(j), p.radius.0.map(|r| r * scale), x, y) {
+                    return false;
+                }
+            }
+            at = n.parent;
+        }
+        true
     }
 
     #[cold]
@@ -288,7 +312,7 @@ impl RuntimeCore {
             return false;
         }
         let [ux, uy] = t.unturn([x * s, y * s]).map(|v| v / s);
-        contains(r, ux, uy)
+        contains(r, ux, uy) && self.hit_corners(id, x, y)
     }
 
     pub(in crate::runtime) fn hit_screen_rect(&self, id: NodeId, r: [f32; 4]) -> [f32; 4] {
@@ -322,12 +346,12 @@ impl RuntimeCore {
                 .map(|v| v / s);
             let shown = intersect(b, lc);
             let [ux, uy] = t.unturn([x * s, y * s]).map(|v| v / s);
-            return contains(shown, ux, uy);
+            return contains(shown, ux, uy) && self.inside_rounded(i, x, y);
         }
         let r = self.drawn_edges(i);
         let c = self.tree.nodes[i].parent.and_then(|p| self.paint.inh_scratch.get(p)).map_or(NO_CLIP, |h| h.clip).map(|v| v / self.env.scale);
         let shown = intersect(r, c);
-        contains(shown, x, y)
+        contains(shown, x, y) && self.inside_rounded(i, x, y)
     }
 
     pub(in crate::runtime) fn screen_clip_of_parent(&self, parent: Option<usize>) -> [f32; 4] {
@@ -763,3 +787,75 @@ impl RuntimeCore {
 #[cfg(test)]
 #[path = "hit_tests.rs"]
 mod tests;
+
+/// Whether (`x`, `y`) within edges `r` also lies inside its rounded corners `radii` (top-left,
+/// top-right, bottom-right, bottom-left), each clamped to half the shorter side. Edges count
+/// as inside, as `contains` counts the top-left ones.
+fn inside_corners(r: [f32; 4], radii: [f32; 4], x: f32, y: f32) -> bool {
+    let half = ((r[2] - r[0]).min(r[3] - r[1]) * 0.5).max(0.0);
+    let [tl, tr, br, bl] = radii.map(|v| v.clamp(0.0, half));
+    let (left, top, right, bottom) = (x - r[0], y - r[1], r[2] - x, r[3] - y);
+    let cut = |radius: f32, dx: f32, dy: f32| {
+        radius > 0.0 && dx < radius && dy < radius && {
+            let (ox, oy) = (radius - dx, radius - dy);
+            ox * ox + oy * oy > radius * radius
+        }
+    };
+    !(cut(tl, left, top) || cut(tr, right, top) || cut(br, right, bottom) || cut(bl, left, bottom))
+}
+
+#[cfg(test)]
+mod hit_rounded_tests {
+    use crate::{Env, Runtime, col, el, row};
+
+    fn key_at(rt: &Runtime<u32>, x: f32, y: f32) -> Option<String> {
+        rt.element_at(x, y).and_then(|p| p.key().map(str::to_owned))
+    }
+
+    #[test]
+    fn rounded_hits_skip_the_corners_for_picks_and_presses() {
+        let mut rt = Runtime::new(
+            0_u32,
+            |_: &u32, _| {
+                row().size(200.0, 100.0).padding(10.0).child(
+                    el().key("pill").size(80.0, 28.0).radius(14.0).hit_rounded().on_press(|n: &mut u32| *n += 1),
+                )
+            },
+            (200.0, 100.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert_eq!(key_at(&rt, 50.0, 24.0).as_deref(), Some("pill"));
+        assert_ne!(key_at(&rt, 11.0, 11.0).as_deref(), Some("pill"), "top-left corner");
+        assert_ne!(key_at(&rt, 89.0, 37.0).as_deref(), Some("pill"), "bottom-right corner");
+        assert_eq!(key_at(&rt, 11.0, 24.0).as_deref(), Some("pill"), "the round end's middle");
+        for (x, y) in [(11.0, 11.0), (50.0, 24.0)] {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.0);
+        }
+        assert_eq!(rt.state, 1, "only the press inside the shape counts");
+    }
+
+    #[test]
+    fn a_rounded_box_trims_its_childrens_hits_and_squares_stay_rectangular() {
+        let mut rt = Runtime::new(
+            0_u32,
+            |_: &u32, _| {
+                col()
+                    .size(200.0, 200.0)
+                    .padding(10.0)
+                    .gap(10.0)
+                    .child(el().key("box").size(100.0, 40.0).radius(20.0).hit_rounded().child(el().key("field").size(100.0, 40.0)))
+                    .child(el().key("square").size(100.0, 40.0).radius(20.0))
+            },
+            (200.0, 200.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert_eq!(key_at(&rt, 60.0, 30.0).as_deref(), Some("field"));
+        let corner = key_at(&rt, 11.0, 11.0);
+        assert!(corner.as_deref() != Some("field") && corner.as_deref() != Some("box"), "{corner:?}");
+        assert_eq!(key_at(&rt, 11.0, 61.0).as_deref(), Some("square"), "no opt-in, no trim");
+    }
+}
