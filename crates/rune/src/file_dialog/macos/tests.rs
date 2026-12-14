@@ -387,6 +387,7 @@ mod appkit {
     crate::testing::register_main_thread_tests!(
         ns_open_panel_sets_can_choose_files_and_directories => ns_open_panel_sets_can_choose_files_and_directories_on_main,
         ns_save_panel_configures_format_menu_and_switches_allowed_types => ns_save_panel_configures_format_menu_and_switches_allowed_types_on_main,
+        ns_save_panel_preserves_single_extension_when_extension_visible_and_without_filters => ns_save_panel_preserves_single_extension_when_extension_visible_and_without_filters_on_main,
         standalone_panel_future_drop_cancels_registered_panel => standalone_panel_future_drop_cancels_registered_panel_on_main,
     );
 
@@ -544,6 +545,57 @@ mod appkit {
         assert!(plain_panel.accessoryView().is_none());
         assert_eq!(plain_panel.prompt().to_string(), "Guardar");
         assert_eq!(plain_panel.nameFieldLabel().to_string(), "Guardar como:");
+    }
+
+    #[test]
+    fn ns_save_panel_preserves_single_extension_when_extension_visible_and_without_filters() {
+        crate::testing::on_main();
+    }
+
+    fn ns_save_panel_preserves_single_extension_when_extension_visible_and_without_filters_on_main(
+        mtm: MainThreadMarker,
+    ) {
+        let _app = NSApplication::sharedApplication(mtm);
+
+        let opts = FileDialogOptions {
+            file_name: Some("plan.hrt".into()),
+            ..Default::default()
+        }
+        .filter("Export", &["hrt"])
+        .filter("DXF", &["dxf"]);
+        let cfg = SavePanelConfig::from_options(&opts);
+        let panel = NSSavePanel::savePanel(mtm);
+        panel.setExtensionHidden(false);
+        let accessory = configure_save_panel(mtm, &panel, &cfg).expect("accessory attached");
+
+        assert_eq!(panel.nameFieldStringValue().to_string(), "plan.hrt");
+
+        accessory.popup.selectItemAtIndex(1);
+        accessory.target.invoke_filter_changed(&accessory.popup);
+        #[allow(deprecated)]
+        let switched_types: Vec<String> = panel
+            .allowedFileTypes()
+            .map(|arr| arr.iter().map(|s| s.to_string()).collect())
+            .unwrap_or_default();
+        assert_eq!(switched_types, vec!["dxf".to_owned()]);
+        assert!(!panel.allowsOtherFileTypes());
+        let switched_name = panel.nameFieldStringValue().to_string();
+        assert!(
+            !switched_name.ends_with(".dxf.dxf") && !switched_name.ends_with(".hrt.hrt"),
+            "switching save filter must not duplicate extension: {switched_name:?}"
+        );
+
+        drop(accessory);
+
+        let plain_opts = FileDialogOptions {
+            file_name: Some("Untitled.txt".into()),
+            ..Default::default()
+        };
+        let plain_cfg = SavePanelConfig::from_options(&plain_opts);
+        let plain_panel = NSSavePanel::savePanel(mtm);
+        plain_panel.setExtensionHidden(false);
+        assert!(configure_save_panel(mtm, &plain_panel, &plain_cfg).is_none());
+        assert_eq!(plain_panel.nameFieldStringValue().to_string(), "Untitled.txt");
     }
 
     #[test]

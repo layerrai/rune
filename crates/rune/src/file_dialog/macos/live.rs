@@ -208,7 +208,6 @@ fn apply_common_panel_fields(
     panel: &NSSavePanel,
     title: Option<&str>,
     directory: Option<&Path>,
-    file_name: Option<&str>,
     prompt: Option<&str>,
     message: Option<&str>,
 ) {
@@ -219,14 +218,17 @@ fn apply_common_panel_fields(
         let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(dir_str), true);
         panel.setDirectoryURL(Some(&url));
     }
-    if let Some(file_name) = file_name {
-        panel.setNameFieldStringValue(&NSString::from_str(file_name));
-    }
     if let Some(prompt) = prompt {
         panel.setPrompt(Some(&NSString::from_str(prompt)));
     }
     if let Some(message) = message {
         panel.setMessage(Some(&NSString::from_str(message)));
+    }
+}
+
+fn apply_panel_file_name(panel: &NSSavePanel, file_name: Option<&str>) {
+    if let Some(name) = file_name {
+        panel.setNameFieldStringValue(&NSString::from_str(name));
     }
 }
 
@@ -242,7 +244,6 @@ pub(super) fn configure_panel(panel: &NSOpenPanel, config: &OpenPanelConfig) {
         panel,
         config.title.as_deref(),
         config.directory.as_deref(),
-        config.file_name.as_deref(),
         config.prompt.as_deref(),
         config.message.as_deref(),
     );
@@ -253,6 +254,7 @@ pub(super) fn configure_panel(panel: &NSOpenPanel, config: &OpenPanelConfig) {
         #[allow(deprecated)]
         panel.setAllowedFileTypes(Some(&array));
     }
+    apply_panel_file_name(panel, config.file_name.as_deref());
 }
 
 /// Applies [`SavePanelConfig`] to a freshly created AppKit [`NSSavePanel`] and attaches the
@@ -267,14 +269,16 @@ pub(super) fn configure_save_panel(
         panel,
         config.title.as_deref(),
         config.directory.as_deref(),
-        config.file_name.as_deref(),
         config.prompt.as_deref(),
         config.message.as_deref(),
     );
     if let Some(name_field_label) = &config.name_field_label {
         panel.setNameFieldLabel(Some(&NSString::from_str(name_field_label)));
     }
-    let first = config.filters.first()?;
+    let Some(first) = config.filters.first() else {
+        apply_panel_file_name(panel, config.file_name.as_deref());
+        return None;
+    };
 
     let label = NSTextField::labelWithString(&NSString::from_str(&config.filter_label), mtm);
     label.sizeToFit();
@@ -306,7 +310,10 @@ pub(super) fn configure_save_panel(
     popup.selectItemAtIndex(0);
     popup.sizeToFit();
 
+    // Apply allowed file types before setting the initial file name so AppKit does not
+    // duplicate the extension when `isExtensionHidden` is false.
     apply_save_filter(panel, first);
+    apply_panel_file_name(panel, config.file_name.as_deref());
 
     let state = SaveFilterState {
         panel: panel.retain(),
