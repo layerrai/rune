@@ -42,6 +42,7 @@ pub(super) fn same_focus_semantic(a: &FocusSpec, b: &FocusSpec) -> bool {
         return_to,
         below,
         hover_below,
+        hit_rounded,
         wheel_dismiss,
         set_value,
         step,
@@ -86,6 +87,7 @@ pub(super) fn same_focus_semantic(a: &FocusSpec, b: &FocusSpec) -> bool {
         && a.return_to == *return_to
         && a.below == *below
         && a.hover_below == *hover_below
+        && a.hit_rounded == *hit_rounded
         && a.wheel_dismiss == *wheel_dismiss
         && a.set_value.is_some() == set_value.is_some()
         && a.step.is_some() == step.is_some()

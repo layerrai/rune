@@ -504,6 +504,9 @@ mod tests;
 mod index_tests;
 
 #[cfg(test)]
+mod rounded_tests;
+
+#[cfg(test)]
 mod presented_cursor_tests;
 
 #[cfg(test)]

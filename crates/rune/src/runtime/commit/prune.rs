@@ -13,7 +13,7 @@ mod flags;
 pub(in crate::runtime) use self::flags::FlagSummary;
 use self::flags::{
     F_ABOVE, F_BACKDROP_BOUNDARY, F_CACHE, F_DISABLED, F_DISSOLVE, F_DRAWN_LAYOUT,
-    F_EXPLICIT_CURSOR, F_GROUP_MOTION, F_GROUP_SCALE, F_HOVER_ALONE, F_HOVER_CHANGE, F_HOVER_GROUP,
+    F_EXPLICIT_CURSOR, F_GROUP_MOTION, F_GROUP_SCALE, F_HIT_ROUNDED, F_HOVER_ALONE, F_HOVER_CHANGE, F_HOVER_GROUP,
     F_HOVER_OR_PRESS, F_HOVER_SCALE, F_HOVER_SHARE, F_ICON_HELP, F_KEY_UP, F_LINK_HELP,
     F_LINK_HOVER, F_LIVE_PIXELS, F_LOOP, F_MOUNT, F_NON_PREORDER, F_PAINT_ORDER, F_PIXEL_ASPECT,
     F_POINTER_LOCK, F_POINTER_MOVE, F_RAISE, F_RETAINED_LAYER, F_SECURE, F_STICKY, F_TEXT_HELP,
@@ -249,7 +249,7 @@ impl RuntimeCore {
         let mut input_indices = std::mem::take(&mut self.tree.input_indices);
         input_indices.clear();
         let present_len = self.commit.memo.present_len.min(self.tree.nodes.len());
-        let mut bits = 0u32;
+        let mut bits = 0u64;
         let mut fade_stops: Option<[f32; 2]> = None;
         for (node_idx, n) in self.tree.nodes.iter().enumerate() {
             bits |= classify_node_flags(
@@ -373,7 +373,7 @@ impl RuntimeCore {
         self.apply_node_flags(bits, fade_stops)
     }
 
-    fn apply_node_flags(&mut self, bits: u32, fade_stops: Option<[f32; 2]>) -> bool {
+    fn apply_node_flags(&mut self, bits: u64, fade_stops: Option<[f32; 2]>) -> bool {
         self.tree.has_dissolve = (bits & F_DISSOLVE) != 0;
         self.tree.has_cache = (bits & F_CACHE) != 0;
         self.tree.has_retained_layer = (bits & F_RETAINED_LAYER) != 0;
@@ -394,6 +394,7 @@ impl RuntimeCore {
         self.tree.has_group_motion = (bits & F_GROUP_MOTION) != 0;
         self.tree.has_hover_scale = (bits & F_HOVER_SCALE) != 0;
         self.tree.has_group_scale = (bits & F_GROUP_SCALE) != 0;
+        self.tree.has_hit_rounded = (bits & F_HIT_ROUNDED) != 0;
         self.tree.has_hover_or_press_visuals = (bits & F_HOVER_OR_PRESS) != 0;
         self.tree.has_live_pixels = (bits & F_LIVE_PIXELS) != 0;
         self.tree.input_indices.has_pointer_move = (bits & F_POINTER_MOVE) != 0;
@@ -624,7 +625,7 @@ impl RuntimeCore {
 
 #[cfg(test)]
 impl RuntimeCore {
-    fn assert_incremental_flags_parity(&self, bits: u32, fade_stops: Option<[f32; 2]>, present_len: usize) {
+    fn assert_incremental_flags_parity(&self, bits: u64, fade_stops: Option<[f32; 2]>, present_len: usize) {
         let (mut key_layers, mut above_overlays, mut span_y_nodes, mut inputs, mut default_buttons) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (
@@ -642,7 +643,7 @@ impl RuntimeCore {
             Vec::new(),
             Vec::new(),
         );
-        let mut fresh_bits = 0u32;
+        let mut fresh_bits = 0u64;
         let mut fresh_stops: Option<[f32; 2]> = None;
         for (idx, n) in self.tree.nodes.iter().enumerate() {
             fresh_bits |= classify_node_flags(

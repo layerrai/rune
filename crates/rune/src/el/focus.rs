@@ -98,6 +98,8 @@ pub(crate) struct FocusSpec {
     pub below: bool,
     /// [`crate::El::hover_passes_below`].
     pub hover_below: bool,
+    /// [`crate::El::hit_rounded`].
+    pub hit_rounded: bool,
     /// [`crate::El::wheel_dismiss_below`].
     pub wheel_dismiss: bool,
     /// `on_set_value`: a range control's absolute value from assistive technology.
@@ -160,6 +162,7 @@ impl crate::cold::Empty for FocusSpec {
         return_to: None,
         below: false,
         hover_below: false,
+        hit_rounded: false,
         wheel_dismiss: false,
         set_value: None,
         step: None,
@@ -614,6 +617,12 @@ impl El {
         /// keep their hover styles, hover groups and `on_hover_change`, as a web page's elements
         /// keep `:hover` beside an open context menu, which puts nothing over them.
         [focus(hover_below)] hover_passes_below() => true;
+        /// Hit testing follows this element's painted rounded corners instead of its bounding box:
+        /// a press, hover, cursor or drop over a corner outside the radius reaches whatever lies
+        /// beneath, and so do this element's descendants there (a text field inside a rounded
+        /// box), as a web page hit-tests the border box. The radius is the drawn one, so it scales
+        /// with [`El::scale`]. Off by default: picking stays rectangular.
+        [focus(hit_rounded)] hit_rounded() => true;
         /// A non-momentum wheel event on this layer (a non-modal overlay's outside-press scrim) runs
         /// its [`El::on_press`] callback and, once this layer unmounts,
         /// forwards the wheel event to what lies beneath — matching [`El::modal_wheel_outside`] for

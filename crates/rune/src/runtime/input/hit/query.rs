@@ -80,7 +80,7 @@ impl RuntimeCore {
     /// path, executes 4 float comparisons with zero `NodeIndex`, `Node`, or `Cold` dereferences.
     #[inline(always)]
     pub(super) fn hit_entry_contains(&self, e: HitEntry, x: f32, y: f32) -> bool {
-        if (e.flags & (HIT_HAS_TURN | HIT_HAS_SLANT)) == 0 {
+        if (e.flags & (HIT_HAS_TURN | HIT_HAS_SLANT)) == 0 && !self.tree.has_hit_rounded {
             return contains(e.rect, x, y);
         }
         self.hit_entry_contains_slow(e, x, y)
@@ -89,6 +89,14 @@ impl RuntimeCore {
     #[cold]
     #[inline(never)]
     fn hit_entry_contains_slow(&self, e: HitEntry, x: f32, y: f32) -> bool {
+        self.hit_entry_contains_shape(e, x, y) && self.rounded_contains(e.node_idx as usize, x, y)
+    }
+
+    #[inline]
+    fn hit_entry_contains_shape(&self, e: HitEntry, x: f32, y: f32) -> bool {
+        if (e.flags & (HIT_HAS_TURN | HIT_HAS_SLANT)) == 0 {
+            return contains(e.rect, x, y);
+        }
         let i = e.node_idx as usize;
         if (e.flags & HIT_HAS_TURN) != 0 {
             let turn = if e.turn_plus_one < u16::MAX {
@@ -131,9 +139,51 @@ impl RuntimeCore {
     pub(in crate::runtime) fn hit_contains(&self, id: NodeId, r: [f32; 4], x: f32, y: f32) -> bool {
         if self.paint.turn_scratch.is_empty() {
             return contains(r, x, y)
-                && self.tree.node_index.get(&id).is_none_or(|&i| self.slant_contains_node(i, x, y));
+                && self.tree.node_index.get(&id).is_none_or(|&i| self.slant_contains_node(i, x, y) && self.rounded_contains(i, x, y));
         }
         self.hit_contains_turned(id, r, x, y)
+    }
+
+    /// [`crate::El::hit_rounded`]: false when window point (`x`, `y`) lies in a corner, outside
+    /// the drawn radius, of node `i` or of an ancestor that rounds its subtree's hits. Always true
+    /// (one load) unless some node opted in.
+    #[inline]
+    pub(in crate::runtime) fn rounded_contains(&self, i: usize, x: f32, y: f32) -> bool {
+        !self.tree.has_hit_rounded || self.inside_rounded(i, x, y)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn inside_rounded(&self, i: usize, x: f32, y: f32) -> bool {
+        let mut at = Some(i);
+        while let Some(j) = at {
+            let n = &self.tree.nodes[j];
+            if n.focus.hit_rounded
+                && let Some(p) = self.scene.presented(n.id)
+            {
+                let k = self.paint.drawn_scale.get(j).copied().unwrap_or(1.0);
+                if !inside_corners(self.drawn_edges(j), p.radius.0.map(|r| r * k), x, y) {
+                    return false;
+                }
+            }
+            at = n.parent();
+        }
+        true
+    }
+
+    /// Node `i` or an ancestor sets [`crate::El::hit_rounded`].
+    fn in_hit_rounded(&self, i: usize) -> bool {
+        if !self.tree.has_hit_rounded {
+            return false;
+        }
+        let mut at = Some(i);
+        while let Some(j) = at {
+            if self.tree.nodes[j].focus.hit_rounded {
+                return true;
+            }
+            at = self.tree.nodes[j].parent();
+        }
+        false
     }
 
     #[cold]
@@ -141,7 +191,7 @@ impl RuntimeCore {
     fn hit_contains_turned(&self, id: NodeId, r: [f32; 4], x: f32, y: f32) -> bool {
         let Some(&i) = self.tree.node_index.get(&id) else { return contains(r, x, y) };
         let Some(t) = self.turn_of(i) else {
-            return contains(r, x, y) && self.slant_contains_node(i, x, y);
+            return contains(r, x, y) && self.slant_contains_node(i, x, y) && self.rounded_contains(i, x, y);
         };
         let s = self.env.scale;
         if !contains(t.outer_clip.map(|v| v / s), x, y) {
@@ -154,9 +204,11 @@ impl RuntimeCore {
             return false;
         }
         let slant = self.tree.nodes[i].vis.slant;
-        if slant == 0.0 { return true; }
-        let b = self.paint.unturned_drawn.get(i).map_or_else(|| self.drawn_edges(i), |&(b, _)| b);
-        slant_contains(b, slant, ux, uy)
+        if slant != 0.0 {
+            let b = self.paint.unturned_drawn.get(i).map_or_else(|| self.drawn_edges(i), |&(b, _)| b);
+            if !slant_contains(b, slant, ux, uy) { return false; }
+        }
+        self.rounded_contains(i, x, y)
     }
 
     pub(in crate::runtime) fn hit_screen_rect(&self, id: NodeId, r: [f32; 4]) -> [f32; 4] {
@@ -194,7 +246,7 @@ impl RuntimeCore {
             } else { b };
             let shown = intersect(b, lc);
             let Some([ux, uy]) = t.unturn([x * s, y * s]).map(|p| p.map(|v| v / s)) else { return false };
-            return contains(shown, ux, uy) && slant_contains(b, self.tree.nodes[i].vis.slant, ux, uy);
+            return contains(shown, ux, uy) && slant_contains(b, self.tree.nodes[i].vis.slant, ux, uy) && self.rounded_contains(i, x, y);
         }
         let k = self.paint.drawn_scale.get(i).copied().unwrap_or(1.0).max(1e-4);
         let s = self.env.scale;
@@ -204,7 +256,7 @@ impl RuntimeCore {
         let r = crate::runtime::paint::content::clip::expand_text_line_layout_x(&self.tree.nodes[i], self.tree.tables.node_inset(&self.tree.nodes[i]), edges.map(|v| v * s), k, s).map(|v| v / s);
         let c = self.presented_clip_for(i, self.tree.nodes[i].parent().and_then(|p| self.paint.inh_scratch.get(p)).map_or(NO_CLIP, |h| self.paint.inh_clip_of(h)).map(|v| v / s), false);
         let shown = intersect(r, c);
-        contains(shown, x, y) && slant_contains(r, self.tree.nodes[i].vis.slant, x, y)
+        contains(shown, x, y) && slant_contains(r, self.tree.nodes[i].vis.slant, x, y) && self.rounded_contains(i, x, y)
     }
 
     /// Conservative upright screen-space bounding rect of node `i`, plus whether the rect matches
@@ -238,7 +290,7 @@ impl RuntimeCore {
         if !(shown[0] < shown[2] && shown[1] < shown[3]) {
             return None;
         }
-        let exact = self.tree.nodes[i].vis.slant == 0.0 && shown.iter().all(|v| v.is_finite());
+        let exact = self.tree.nodes[i].vis.slant == 0.0 && shown.iter().all(|v| v.is_finite()) && !self.in_hit_rounded(i);
         Some((shown, exact))
     }
 
@@ -787,4 +839,20 @@ fn slant_contains(box_edges: [f32; 4], slant: f32, x: f32, y: f32) -> bool {
     let t = slant.clamp(-(hx / hy), hx / hy);
     let inner_hx = (hx - t.abs() * hy).max(0.0);
     ((x - (box_edges[0] + hx)) + t * (y - (box_edges[1] + hy))).abs() <= inner_hx
+}
+
+/// Whether (`x`, `y`) within edges `r` also lies inside its rounded corners `radii` (top-left,
+/// top-right, bottom-right, bottom-left), each clamped to half the shorter side as CSS clamps
+/// `border-radius`. Edges count as inside, as `contains` counts the top-left ones.
+fn inside_corners(r: [f32; 4], radii: [f32; 4], x: f32, y: f32) -> bool {
+    let half = ((r[2] - r[0]).min(r[3] - r[1]) * 0.5).max(0.0);
+    let [tl, tr, br, bl] = radii.map(|v| v.clamp(0.0, half));
+    let (left, top, right, bottom) = (x - r[0], y - r[1], r[2] - x, r[3] - y);
+    let cut = |radius: f32, dx: f32, dy: f32| {
+        radius > 0.0 && dx < radius && dy < radius && {
+            let (ox, oy) = (radius - dx, radius - dy);
+            ox * ox + oy * oy > radius * radius
+        }
+    };
+    !(cut(tl, left, top) || cut(tr, right, top) || cut(br, right, bottom) || cut(bl, left, bottom))
 }

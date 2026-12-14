@@ -44,6 +44,7 @@ pub(super) fn same_focus(
         return_to,
         below,
         hover_below,
+        hit_rounded,
         wheel_dismiss,
         set_value,
         step,
@@ -88,6 +89,7 @@ pub(super) fn same_focus(
         && a.return_to == *return_to
         && a.below == *below
         && a.hover_below == *hover_below
+        && a.hit_rounded == *hit_rounded
         && a.wheel_dismiss == *wheel_dismiss
         && a.set_value.is_some() == set_value.is_some()
         && a.step.is_some() == step.is_some()

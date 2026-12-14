@@ -48,6 +48,8 @@ pub(crate) struct TreeState {
     pub(in crate::runtime) has_hover_scale: bool,
     /// Some element sets `El::group_scale`.
     pub(in crate::runtime) has_group_scale: bool,
+    /// Some node sets [`crate::El::hit_rounded`]: hit tests also check rounded corners.
+    pub(in crate::runtime) has_hit_rounded: bool,
     pub(in crate::runtime) has_hover_or_press_visuals: bool,
     pub(in crate::runtime) has_live_pixels: bool,
     /// Some element is marked `El::disabled` or `El::aria_disabled`.
@@ -266,6 +268,7 @@ impl TreeState {
             has_group_motion: false,
             has_hover_scale: false,
             has_group_scale: false,
+            has_hit_rounded: false,
             has_hover_or_press_visuals: false,
             has_live_pixels: false,
             has_disabled: false,
