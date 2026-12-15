@@ -951,3 +951,218 @@ fn transparent_cpu_painter_matches_gpu_corpus_and_premultiplied_bgra_invariant()
     );
     assert!(d.max <= 1, "transparent CPU overlay corpus drifted > 1/255 from GPU: {d:?}");
 }
+
+/// Skia's `blit_mask_d32_a8_opaque` for one channel: `approxMulDiv255` (`(x·(y+1)) >> 8`) of
+/// the colour by the mask, plus that of the destination by its inverse.
+fn skia_a8_opaque(c: u32, d: u32, m: u32) -> u32 {
+    ((c * (m + 1)) >> 8) + ((d * (256 - m)) >> 8)
+}
+
+/// Colour, destination, coverage byte, Chromium, previous.
+type GlyphEdge = ([u8; 3], [u8; 3], u8, [u8; 3], [u8; 3]);
+
+/// Bytes Chromium (Skia raster, headless shell 1248) drew for glyph edges in the Layerr `/bots`
+/// Library at 1280×800 ×2, with the bytes the previous rounded blend drew from the same mask:
+/// colour, destination, coverage byte, Chromium, previous.
+const CHROMIUM_GLYPH_EDGES: [GlyphEdge; 9] = [
+    // Dark: #fafafa on #0a0a0a and #111113, #b4b4bd on #0a0a0a, #8b8b95 on #161618.
+    ([250, 250, 250], [10, 10, 10], 186, [184, 184, 184], [185, 185, 185]),
+    ([250, 250, 250], [10, 10, 10], 238, [233, 233, 233], [234, 234, 234]),
+    ([250, 250, 250], [17, 17, 19], 51, [63, 63, 65], [64, 64, 65]),
+    ([180, 180, 189], [10, 10, 10], 184, [132, 132, 138], [133, 133, 139]),
+    ([139, 139, 149], [22, 22, 24], 165, [97, 97, 104], [98, 98, 104]),
+    // Light: #3f3f46 and #09090b on #f7f7f8, #09090b on #ffffff (16: an empty colour term).
+    ([63, 63, 70], [247, 247, 248], 96, [177, 177, 181], [178, 178, 181]),
+    ([9, 9, 11], [247, 247, 248], 224, [37, 37, 40], [38, 38, 40]),
+    ([9, 9, 11], [255, 255, 255], 186, [75, 75, 77], [76, 76, 77]),
+    ([9, 9, 11], [255, 255, 255], 16, [239, 239, 239], [240, 240, 240]),
+];
+
+#[test]
+fn glyph_masks_blend_to_chromiums_bytes() {
+    for (c, d, m, chromium, previous) in CHROMIUM_GLYPH_EDGES {
+        let fill = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0];
+        let mut px = [d[2], d[1], d[0], 255];
+        super::blend::over_mask(&mut px, fill, m);
+        assert_eq!([px[2], px[1], px[0], px[3]], [chromium[0], chromium[1], chromium[2], 255], "{c:?} over {d:?} at {m}");
+        for ch in 0..3 { assert_eq!(skia_a8_opaque(c[ch].into(), d[ch].into(), m.into()), u32::from(chromium[ch])); }
+        // The rounded blend this replaces: the colour in 8-bit steps, then `src + dst × (1 − a)`.
+        let cov = m as f32 / 255.0;
+        let mut old = [d[2], d[1], d[0], 255];
+        super::blend::over_rgba(&mut old, fill.map(|v| v * cov));
+        assert_eq!([old[2], old[1], old[0]], previous, "{c:?} over {d:?} at {m}: previous blend");
+    }
+}
+
+#[test]
+fn over_mask_is_skias_opaque_a8_blit_for_every_byte() {
+    // Exact wherever the colour term is non-zero; an empty colour term can't sit below zero on
+    // the GPU, so its destination term rounds half up there and stays within one step of Skia.
+    for c in 0..=255u32 {
+        let fill = [c as f32 / 255.0, c as f32 / 255.0, c as f32 / 255.0, 1.0];
+        for m in 0..=255u32 {
+            for d in 0..=255u32 {
+                let mut px = [d as u8, d as u8, d as u8, 255];
+                super::blend::over_mask(&mut px, fill, m as u8);
+                let (got, skia) = (u32::from(px[0]), skia_a8_opaque(c, d, m));
+                if c * (m + 1) >= 256 {
+                    assert_eq!(got, skia, "c {c} d {d} m {m}");
+                } else {
+                    assert_eq!(got, (d * (256 - m) + 128) >> 8, "c {c} d {d} m {m}");
+                    assert!(got.abs_diff(skia) <= 1);
+                }
+                assert_eq!(px[3], 255, "an opaque pixel stays opaque");
+            }
+        }
+    }
+}
+
+#[test]
+fn opaque_text_on_a_byte_surface_matches_gpu_byte_for_byte() {
+    use crate::color::hex;
+    use crate::{Cx, El, Env, Runtime, TextStyle, col, text};
+    let Some(gpu) = Gpu::test_headless() else { return };
+    for (bg, ink) in [("#0a0a0a", "#fafafa"), ("#161618", "#8b8b95"), ("#ffffff", "#09090b"), ("#f7f7f8", "#3f3f46")] {
+        fn view(s: &(Color, Color), _: &mut Cx<(Color, Color)>) -> El {
+            col().size(160.0, 40.0).fill(s.0)
+                .child(text("Library reports 0123").font(TextStyle::new(13.0, 400.0)).color(s.1))
+        }
+        let mut rt = Runtime::new((hex(bg).unwrap(), hex(ink).unwrap()), view, (160.0, 40.0), Env::new(true, 2.0));
+        rt.set_srgb_blend(true);
+        rt.set_font_smoothing(crate::FontSmoothing::Off);
+        rt.frame(0.0);
+        let size = (320, 80);
+        let mut cpu = vec![0u8; (size.0 * size.1 * 4) as usize];
+        let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, size, [0.0; 4]);
+        paint(&scene, &mut Target::new(&mut cpu, size.0, size.1), 1).expect("cpu_boot paints");
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut renderer = Renderer::new(&gpu.device, format);
+        renderer.set_srgb_blend(true);
+        renderer.prepare_ui(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);
+        let target = Offscreen::with_format(&gpu.device, size.0, size.1, format);
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        renderer.draw(&mut enc, &target.view, [0.0; 4]);
+        target.copy(&mut enc);
+        renderer.submit(&gpu.queue, enc);
+        let gpu_px = target.read(&gpu.device);
+        let corner = [cpu[0], cpu[1], cpu[2], cpu[3]];
+        let edges = cpu.as_chunks::<4>().0.iter().filter(|p| **p != corner).count();
+        assert!(edges > 400, "the text drew ({edges} pixels)");
+        let drift = cpu.as_chunks::<4>().0.iter().zip(gpu_px.as_chunks::<4>().0).position(|(a, b)| a != b);
+        assert_eq!(drift.map(|i| (i % size.0 as usize, i / size.0 as usize, cpu[i * 4..i * 4 + 4].to_vec(), gpu_px[i * 4..i * 4 + 4].to_vec())), None, "{ink:?} on {bg:?}");
+    }
+}
+
+/// Ink, page, Chromium, previous.
+type FadedInk = ([u8; 3], [u8; 3], [u8; 3], [u8; 3]);
+
+/// Bytes Chromium (headless shell 1248, ×2) drew inside the `/bots` sidebar's "Last 20" label,
+/// `--bots-ink-muted` at CSS `opacity: 0.85` over the sidebar, on the Library, Settings and chat
+/// pages: ink, page, Chromium, the previous exact blend.
+const CHROMIUM_FADED_INK: [FadedInk; 2] = [
+    ([0x8b, 0x8b, 0x95], [0x11, 0x11, 0x13], [0x79, 0x79, 0x81], [0x79, 0x79, 0x82]),
+    ([0x5f, 0x5f, 0x68], [0xf7, 0xf7, 0xf8], [0x75, 0x75, 0x7d], [0x76, 0x76, 0x7d]),
+];
+
+#[test]
+fn faded_ink_blends_to_chromiums_bytes() {
+    for (ink, page, chromium, previous) in CHROMIUM_FADED_INK {
+        let fill = [ink[0] as f32 / 255.0, ink[1] as f32 / 255.0, ink[2] as f32 / 255.0, 1.0];
+        let want = [chromium[2], chromium[1], chromium[0], 255];
+        // A faded layer's opaque texel, and a lone text's folded opacity at full coverage.
+        let mut px = [page[2], page[1], page[0], 255];
+        super::blend::over_layer(&mut px, fill, 0.85);
+        assert_eq!(px, want, "layer texel {ink:?} over {page:?}");
+        let mut px = [page[2], page[1], page[0], 255];
+        super::blend::over_faded_mask(&mut px, fill.map(|v| v * 0.85), 255);
+        assert_eq!(px, want, "folded text {ink:?} over {page:?}");
+        // Chromium's terms: the layer restored onto a clear tile, `(c·218) >> 8` with alpha 217,
+        // then the tile over the page, the destination term rounded.
+        for ch in 0..3 {
+            let s = (u32::from(ink[ch]) * 218) >> 8;
+            assert_eq!(s + (u32::from(page[ch]) * 38 + 127) / 255, u32::from(chromium[ch]));
+        }
+        let mut old = [page[2], page[1], page[0], 255];
+        super::blend::over_rgba(&mut old, fill.map(|v| v * 0.85));
+        assert_eq!([old[2], old[1], old[0]], previous, "{ink:?} over {page:?}: previous blend");
+    }
+}
+
+#[test]
+fn faded_masks_and_layers_agree_and_reach_full_and_empty() {
+    // Full coverage of a translucent colour is the faded layer's texel; no coverage leaves the
+    // page; any coverage keeps an opaque page opaque.
+    for a in [1u8, 64, 128, 217, 254] {
+        let opacity = f32::from(a) / 255.0;
+        for c in (0..=255u8).step_by(5) {
+            let fill = [f32::from(c) / 255.0; 3];
+            for d in (0..=255u8).step_by(3) {
+                let mut layer = [d, d, d, 255];
+                super::blend::over_layer(&mut layer, [fill[0], fill[1], fill[2], 1.0], opacity);
+                let mut mask = [d, d, d, 255];
+                super::blend::over_faded_mask(&mut mask, [fill[0] * opacity, fill[1] * opacity, fill[2] * opacity, opacity], 255);
+                assert_eq!(layer, mask, "c {c} d {d} a {a}");
+                let mut none = [d, d, d, 255];
+                super::blend::over_faded_mask(&mut none, [fill[0] * opacity, fill[1] * opacity, fill[2] * opacity, opacity], 0);
+                assert_eq!(none, [d, d, d, 255], "c {c} d {d} a {a}: no coverage");
+                for m in [1u8, 100, 200] {
+                    let mut px = [d, d, d, 255];
+                    super::blend::over_faded_mask(&mut px, [fill[0] * opacity, fill[1] * opacity, fill[2] * opacity, opacity], m);
+                    assert_eq!(px[3], 255);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn faded_text_on_a_byte_surface_matches_gpu_and_chromium() {
+    use crate::color::hex;
+    use crate::{Cx, El, Env, Runtime, TextStyle, col, text};
+    let Some(gpu) = Gpu::test_headless() else { return };
+    for (ink, page, chromium, _) in CHROMIUM_FADED_INK {
+        let rgb = |c: [u8; 3]| hex(&format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])).unwrap();
+        // A lone text folds the opacity into its colour; a group of two keeps a layer.
+        for grouped in [false, true] {
+            type S = (Color, Color, bool);
+            fn view(s: &S, _: &mut Cx<S>) -> El {
+                let words = text("Last 20 MW").font(TextStyle::new(20.0, 700.0)).color(s.1);
+                let body = if s.2 { col().opacity(0.85).child(words).child(col().size(4.0, 4.0).fill(s.1)) } else { words.opacity(0.85) };
+                col().size(200.0, 40.0).fill(s.0).child(body)
+            }
+            let mut rt = Runtime::new((rgb(page), rgb(ink), grouped), view, (200.0, 40.0), Env::new(true, 2.0));
+            rt.set_srgb_blend(true);
+            rt.set_font_smoothing(crate::FontSmoothing::Off);
+            rt.frame(0.0);
+            let size = (400, 80);
+            let mut cpu = vec![0u8; (size.0 * size.1 * 4) as usize];
+            let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, size, [0.0; 4]);
+            paint(&scene, &mut Target::new(&mut cpu, size.0, size.1), 1).expect("cpu_boot paints");
+            let format = wgpu::TextureFormat::Bgra8Unorm;
+            let mut renderer = Renderer::new(&gpu.device, format);
+            renderer.set_srgb_blend(true);
+            renderer.prepare_ui(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);
+            let target = Offscreen::with_format(&gpu.device, size.0, size.1, format);
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            renderer.draw(&mut enc, &target.view, [0.0; 4]);
+            target.copy(&mut enc);
+            renderer.submit(&gpu.queue, enc);
+            let gpu_px = target.read(&gpu.device);
+            let want = [chromium[2], chromium[1], chromium[0], 255];
+            let (cpu4, gpu4) = (cpu.as_chunks::<4>().0, gpu_px.as_chunks::<4>().0);
+            let inside = cpu4.iter().zip(gpu4).filter(|(c, g)| **c == want && **g == want).count();
+            assert!(inside > 300, "{ink:?} over {page:?} (grouped {grouped}): {inside} pixels at Chromium's bytes on both");
+            let at = |i: usize| (i % size.0 as usize, i / size.0 as usize, cpu4[i], gpu4[i]);
+            if grouped {
+                // A layer's glyph-edge texels aren't opaque and keep the float composite, whose
+                // CPU and GPU bytes may differ by a step.
+                let worst = (0..cpu4.len()).filter(|&i| cpu4[i] != gpu4[i]).map(|i| (at(i), (0..4).map(|ch| cpu4[i][ch].abs_diff(gpu4[i][ch])).max().unwrap()))
+                    .max_by_key(|(_, d)| *d);
+                assert!(worst.is_none_or(|(_, d)| d <= 1), "{ink:?} over {page:?} (grouped): {worst:?}");
+            } else {
+                let drift = (0..cpu4.len()).find(|&i| cpu4[i] != gpu4[i]);
+                assert_eq!(drift.map(at), None, "{ink:?} over {page:?}");
+            }
+        }
+    }
+}

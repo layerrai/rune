@@ -220,6 +220,11 @@ impl Surface {
     }
 
     #[inline]
+    fn blend_mask(&mut self, x: u32, y: u32, c: [f32; 4], m: u8, faded: bool) {
+        if faded { blend::over_faded_mask(self.row(x, y, 1), c, m) } else { blend::over_mask(self.row(x, y, 1), c, m) }
+    }
+
+    #[inline]
     fn blend_lcd(&mut self, x: u32, y: u32, c: [f32; 4], k: [f32; 3]) {
         blend::over_lcd(self.row(x, y, 1), c, k);
     }
@@ -392,10 +397,17 @@ impl Painter<'_, '_> {
                 let s = if l.additive { s.map(|v| v.clamp(0.0, 1.0)) } else { s };
                 let a = if px >= whole.0 && px <= whole.1 { 1.0 } else { clip.alpha([px, py]) };
                 let h = hole_alpha([px, py], l.hole);
-                // Whole and opaque over the window: the texel itself, in 8-bit steps.
-                if self.depth == 0 && s[3] == 1.0 && opacity == 1.0 && a == 1.0 && h == 1.0 {
-                    self.surface.row(x, y, 1).copy_from_slice(&blend::opaque(s));
-                    continue;
+                // Whole and opaque over the window: the texel itself, in 8-bit steps, or as
+                // Chromium composites a faded element's (`blend::over_layer`).
+                if self.depth == 0 && s[3] == 1.0 && a == 1.0 && h == 1.0 {
+                    if opacity == 1.0 {
+                        self.surface.row(x, y, 1).copy_from_slice(&blend::opaque(s));
+                        continue;
+                    }
+                    if !l.additive && opacity > 0.0 {
+                        blend::over_layer(self.surface.row(x, y, 1), s, opacity);
+                        continue;
+                    }
                 }
                 let c = s.map(|v| v * opacity * a * h);
                 if c != [0.0; 4] { self.put(x, y, c); }
