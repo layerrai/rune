@@ -304,15 +304,16 @@ impl RuntimeCore {
     #[inline(never)]
     fn hit_contains_turned(&self, id: NodeId, r: [f32; 4], x: f32, y: f32) -> bool {
         let Some(&i) = self.tree.node_index.get(&id) else { return contains(r, x, y) };
+        // Outside every turn the plain rect applies, trimmed to rounded corners as upright.
         let Some(t) = self.turn_of(i) else {
-            return contains(r, x, y);
+            return contains(r, x, y) && self.inside_rounded(i, x, y);
         };
         let s = self.env.scale;
         if !contains(t.outer_clip.map(|v| v / s), x, y) {
             return false;
         }
         let [ux, uy] = t.unturn([x * s, y * s]).map(|v| v / s);
-        contains(r, ux, uy) && self.hit_corners(id, x, y)
+        contains(r, ux, uy) && self.inside_rounded(i, x, y)
     }
 
     pub(in crate::runtime) fn hit_screen_rect(&self, id: NodeId, r: [f32; 4]) -> [f32; 4] {
@@ -857,5 +858,56 @@ mod hit_rounded_tests {
         let corner = key_at(&rt, 11.0, 11.0);
         assert!(corner.as_deref() != Some("field") && corner.as_deref() != Some("box"), "{corner:?}");
         assert_eq!(key_at(&rt, 11.0, 61.0).as_deref(), Some("square"), "no opt-in, no trim");
+    }
+
+    // Any `El::rotate` in the window sends every hit test down the turned path. A rounded
+    // control outside every turn keeps its trimmed corners there, as it does with no turn.
+    #[test]
+    fn an_unrelated_rotation_keeps_rounded_hits_on_unturned_controls() {
+        let mut rt = Runtime::new(
+            0_u32,
+            |_: &u32, _| {
+                row()
+                    .size(200.0, 100.0)
+                    .padding(10.0)
+                    .on_press(|n: &mut u32| *n += 100)
+                    .child(el().key("pill").size(80.0, 28.0).radius(14.0).hit_rounded().on_press(|n: &mut u32| *n += 1))
+                    .child(el().key("chevron").size(10.0, 10.0).pin(Some(150.0), Some(50.0), None, None).rotate(std::f32::consts::PI))
+            },
+            (200.0, 100.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert_eq!(key_at(&rt, 50.0, 24.0).as_deref(), Some("pill"));
+        assert_ne!(key_at(&rt, 11.0, 11.0).as_deref(), Some("pill"), "top-left corner");
+        assert_ne!(key_at(&rt, 89.0, 37.0).as_deref(), Some("pill"), "bottom-right corner");
+        assert_eq!(key_at(&rt, 11.0, 24.0).as_deref(), Some("pill"), "the round end's middle");
+        assert_eq!(key_at(&rt, 155.0, 55.0).as_deref(), Some("chevron"), "the turned node still picks");
+        for (x, y) in [(11.0, 11.0), (50.0, 24.0)] {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.0);
+        }
+        assert_eq!(rt.state, 101, "the corner press reaches the row, the body press the pill");
+    }
+
+    // A rounded control inside the turn trims its corners in its own unturned frame.
+    #[test]
+    fn a_turned_rounded_control_keeps_its_rounded_hits() {
+        let mut rt = Runtime::new(
+            0_u32,
+            |_: &u32, _| {
+                row().size(200.0, 100.0).padding(10.0).child(
+                    el().key("pill").size(80.0, 28.0).radius(14.0).hit_rounded().rotate(std::f32::consts::PI).on_press(|n: &mut u32| *n += 1),
+                )
+            },
+            (200.0, 100.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert_eq!(key_at(&rt, 50.0, 24.0).as_deref(), Some("pill"));
+        assert_ne!(key_at(&rt, 11.0, 11.0).as_deref(), Some("pill"), "a corner, turned by pi onto a corner");
+        assert_ne!(key_at(&rt, 89.0, 37.0).as_deref(), Some("pill"), "the opposite corner");
+        assert_eq!(key_at(&rt, 11.0, 24.0).as_deref(), Some("pill"), "the round end's middle");
     }
 }
