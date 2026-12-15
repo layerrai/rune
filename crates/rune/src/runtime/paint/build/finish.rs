@@ -155,6 +155,8 @@ impl RuntimeCore {
         self.paint.self_origin_delta.clear();
         self.paint.offset_snap_now.clear();
         self.paint.inh_scratch.resize(n_nodes, Inh::default());
+        self.paint.mask_scratch.clear();
+        self.paint.mask_scratch.resize(n_nodes, 0);
         self.paint.drawn.clear();
         self.paint.drawn.resize(n_nodes, [0.0; 4]);
         self.paint.drawn_scale.clear();

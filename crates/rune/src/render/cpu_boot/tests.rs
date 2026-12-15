@@ -1058,7 +1058,8 @@ type FadedInk = ([u8; 3], [u8; 3], [u8; 3], [u8; 3]);
 
 /// Bytes Chromium (headless shell 1248, ×2) drew inside the `/bots` sidebar's "Last 20" label,
 /// `--bots-ink-muted` at CSS `opacity: 0.85` over the sidebar, on the Library, Settings and chat
-/// pages: ink, page, Chromium, the previous exact blend.
+/// pages: ink, page, Chromium, the previous exact blend. The label sits in the sidebar's list,
+/// whose CSS `mask-image` fades its last 40px, so Chromium draws it into the mask's clear layer.
 const CHROMIUM_FADED_INK: [FadedInk; 2] = [
     ([0x8b, 0x8b, 0x95], [0x11, 0x11, 0x13], [0x79, 0x79, 0x81], [0x79, 0x79, 0x82]),
     ([0x5f, 0x5f, 0x68], [0xf7, 0xf7, 0xf8], [0x75, 0x75, 0x7d], [0x76, 0x76, 0x7d]),
@@ -1069,15 +1070,16 @@ fn faded_ink_blends_to_chromiums_bytes() {
     for (ink, page, chromium, previous) in CHROMIUM_FADED_INK {
         let fill = [ink[0] as f32 / 255.0, ink[1] as f32 / 255.0, ink[2] as f32 / 255.0, 1.0];
         let want = [chromium[2], chromium[1], chromium[0], 255];
-        // A faded layer's opaque texel, and a lone text's folded opacity at full coverage.
+        // A faded layer's opaque texel inside the mask, and a lone text's folded opacity at full
+        // coverage there.
         let mut px = [page[2], page[1], page[0], 255];
-        super::blend::over_layer(&mut px, fill, 0.85);
+        super::blend::over_layer(&mut px, fill, 0.85, true);
         assert_eq!(px, want, "layer texel {ink:?} over {page:?}");
         let mut px = [page[2], page[1], page[0], 255];
         super::blend::over_faded_mask(&mut px, fill.map(|v| v * 0.85), 255);
         assert_eq!(px, want, "folded text {ink:?} over {page:?}");
-        // Chromium's terms: the layer restored onto a clear tile, `(c·218) >> 8` with alpha 217,
-        // then the tile over the page, the destination term rounded.
+        // Chromium's terms: the layer restored onto the mask's clear layer, `(c·218) >> 8` with
+        // alpha 217, then that layer over the page, the destination term rounded.
         for ch in 0..3 {
             let s = (u32::from(ink[ch]) * 218) >> 8;
             assert_eq!(s + (u32::from(page[ch]) * 38 + 127) / 255, u32::from(chromium[ch]));
@@ -1090,50 +1092,100 @@ fn faded_ink_blends_to_chromiums_bytes() {
 
 #[test]
 fn faded_masks_and_layers_agree_and_reach_full_and_empty() {
-    // Full coverage of a translucent colour is the faded layer's texel; no coverage leaves the
-    // page; any coverage keeps an opaque page opaque.
+    // Full coverage of a translucent colour is the faded layer's texel, inside a mask and on the
+    // page; no coverage leaves the page; any coverage keeps an opaque page opaque.
     for a in [1u8, 64, 128, 217, 254] {
         let opacity = f32::from(a) / 255.0;
         for c in (0..=255u8).step_by(5) {
             let fill = [f32::from(c) / 255.0; 3];
             for d in (0..=255u8).step_by(3) {
-                let mut layer = [d, d, d, 255];
-                super::blend::over_layer(&mut layer, [fill[0], fill[1], fill[2], 1.0], opacity);
-                let mut mask = [d, d, d, 255];
-                super::blend::over_faded_mask(&mut mask, [fill[0] * opacity, fill[1] * opacity, fill[2] * opacity, opacity], 255);
-                assert_eq!(layer, mask, "c {c} d {d} a {a}");
-                let mut none = [d, d, d, 255];
-                super::blend::over_faded_mask(&mut none, [fill[0] * opacity, fill[1] * opacity, fill[2] * opacity, opacity], 0);
-                assert_eq!(none, [d, d, d, 255], "c {c} d {d} a {a}: no coverage");
-                for m in [1u8, 100, 200] {
-                    let mut px = [d, d, d, 255];
-                    super::blend::over_faded_mask(&mut px, [fill[0] * opacity, fill[1] * opacity, fill[2] * opacity, opacity], m);
-                    assert_eq!(px[3], 255);
+                let folded = [fill[0] * opacity, fill[1] * opacity, fill[2] * opacity, opacity];
+                for masked in [true, false] {
+                    let glyph = if masked { super::blend::over_faded_mask } else { super::blend::over_restored_mask };
+                    let mut layer = [d, d, d, 255];
+                    super::blend::over_layer(&mut layer, [fill[0], fill[1], fill[2], 1.0], opacity, masked);
+                    let mut mask = [d, d, d, 255];
+                    glyph(&mut mask, folded, 255);
+                    assert_eq!(layer, mask, "c {c} d {d} a {a} masked {masked}");
+                    let mut none = [d, d, d, 255];
+                    glyph(&mut none, folded, 0);
+                    assert_eq!(none, [d, d, d, 255], "c {c} d {d} a {a} masked {masked}: no coverage");
+                    for m in [1u8, 100, 200] {
+                        let mut px = [d, d, d, 255];
+                        glyph(&mut px, folded, m);
+                        assert_eq!(px[3], 255);
+                    }
                 }
+                // An opaque colour inside a mask draws into the mask's layer at its own coverage.
+                let mut opaque = [d, d, d, 255];
+                super::blend::over_faded_mask(&mut opaque, [fill[0], fill[1], fill[2], 1.0], 255);
+                assert_eq!(opaque, [c, c, c, 255], "c {c} d {d}: opaque, full coverage");
             }
         }
+    }
+}
+
+/// Bytes Chromium (headless shell 1248, ×2) drew for the `/bots` composer's disabled Send
+/// button, `--bots-cta-bg` under CSS `opacity: 0.35` (a layer: the fill and its arrow) on the
+/// composer, outside any mask: ink, page, Chromium. The mask's formula would land a step off.
+const CHROMIUM_RESTORED: [([u8; 3], [u8; 3], [u8; 3]); 2] = [
+    ([0xfa, 0xfa, 0xfa], [22, 22, 24], [102, 102, 103]),
+    ([0x09, 0x09, 0x0b], [242, 242, 244], [160, 160, 162]),
+];
+
+#[test]
+fn restored_layers_blend_to_chromiums_bytes() {
+    for (ink, page, chromium) in CHROMIUM_RESTORED {
+        let fill = [ink[0] as f32 / 255.0, ink[1] as f32 / 255.0, ink[2] as f32 / 255.0, 1.0];
+        let want = [chromium[2], chromium[1], chromium[0], 255];
+        let mut px = [page[2], page[1], page[0], 255];
+        super::blend::over_layer(&mut px, fill, 0.35, false);
+        assert_eq!(px, want, "layer texel {ink:?} over {page:?}");
+        let mut px = [page[2], page[1], page[0], 255];
+        super::blend::over_restored_mask(&mut px, fill.map(|v| v * 0.35), 255);
+        assert_eq!(px, want, "folded text {ink:?} over {page:?}");
+        // Skia's S32 blend row: `(c·(a+1) + d·(255 − a)) >> 8`, opacity byte 89.
+        for ch in 0..3 {
+            assert_eq!((u32::from(ink[ch]) * 90 + u32::from(page[ch]) * 166) >> 8, u32::from(chromium[ch]));
+        }
+        let mut masked = [page[2], page[1], page[0], 255];
+        super::blend::over_layer(&mut masked, fill, 0.35, true);
+        assert_ne!(masked, want, "{ink:?} over {page:?}: the mask's formula differs here");
     }
 }
 
 #[test]
 fn faded_text_on_a_byte_surface_matches_gpu_and_chromium() {
     use crate::color::hex;
-    use crate::{Cx, El, Env, Runtime, TextStyle, col, text};
+    use crate::render::Kind;
+    use crate::{Cx, El, Env, Runtime, ScrollFade, ScrollSpec, TextStyle, col, text};
     let Some(gpu) = Gpu::test_headless() else { return };
-    for (ink, page, chromium, _) in CHROMIUM_FADED_INK {
+    // The sidebar's label inside its list's mask, and the composer's Send button on the page.
+    let masked = CHROMIUM_FADED_INK.map(|(ink, page, chromium, _)| (ink, page, chromium, true, 0.85));
+    let restored = CHROMIUM_RESTORED.map(|(ink, page, chromium)| (ink, page, chromium, false, 0.35));
+    for (ink, page, chromium, in_mask, opacity) in masked.into_iter().chain(restored) {
         let rgb = |c: [u8; 3]| hex(&format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])).unwrap();
         // A lone text folds the opacity into its colour; a group of two keeps a layer.
         for grouped in [false, true] {
-            type S = (Color, Color, bool);
+            type S = (Color, Color, bool, bool, f32);
             fn view(s: &S, _: &mut Cx<S>) -> El {
                 let words = text("Last 20 MW").font(TextStyle::new(20.0, 700.0)).color(s.1);
-                let body = if s.2 { col().opacity(0.85).child(words).child(col().size(4.0, 4.0).fill(s.1)) } else { words.opacity(0.85) };
+                let body = if s.2 { col().opacity(s.4).child(words).child(col().size(4.0, 4.0).fill(s.1)) } else { words.opacity(s.4) };
+                // The sidebar list's soft edge, as `layerr-desktop` builds it.
+                let body = if s.3 {
+                    col().size(200.0, 40.0).scroll(ScrollSpec::default()).scroll_fade(ScrollFade::strength(40.0).linear().end_only().full_at(1.0)).child(body)
+                } else {
+                    body
+                };
                 col().size(200.0, 40.0).fill(s.0).child(body)
             }
-            let mut rt = Runtime::new((rgb(page), rgb(ink), grouped), view, (200.0, 40.0), Env::new(true, 2.0));
+            let mut rt = Runtime::new((rgb(page), rgb(ink), grouped, in_mask, opacity), view, (200.0, 40.0), Env::new(true, 2.0));
             rt.set_srgb_blend(true);
             rt.set_font_smoothing(crate::FontSmoothing::Off);
             rt.frame(0.0);
+            let tagged: Vec<_> = rt.instances.iter().filter(|i| matches!(i.kind(), Some(Kind::Glyph | Kind::Layer))).map(Instance::masked).collect();
+            assert!(!tagged.is_empty() && tagged.iter().all(|&m| m == in_mask), "{ink:?} (grouped {grouped}): masked {tagged:?}");
+            let layered = rt.instances.iter().any(|i| matches!(i.kind(), Some(Kind::Layer)));
             let size = (400, 80);
             let mut cpu = vec![0u8; (size.0 * size.1 * 4) as usize];
             let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, size, [0.0; 4]);
@@ -1153,16 +1205,50 @@ fn faded_text_on_a_byte_surface_matches_gpu_and_chromium() {
             let inside = cpu4.iter().zip(gpu4).filter(|(c, g)| **c == want && **g == want).count();
             assert!(inside > 300, "{ink:?} over {page:?} (grouped {grouped}): {inside} pixels at Chromium's bytes on both");
             let at = |i: usize| (i % size.0 as usize, i / size.0 as usize, cpu4[i], gpu4[i]);
-            if grouped {
+            if layered {
                 // A layer's glyph-edge texels aren't opaque and keep the float composite, whose
                 // CPU and GPU bytes may differ by a step.
                 let worst = (0..cpu4.len()).filter(|&i| cpu4[i] != gpu4[i]).map(|i| (at(i), (0..4).map(|ch| cpu4[i][ch].abs_diff(gpu4[i][ch])).max().unwrap()))
                     .max_by_key(|(_, d)| *d);
-                assert!(worst.is_none_or(|(_, d)| d <= 1), "{ink:?} over {page:?} (grouped): {worst:?}");
+                assert!(worst.is_none_or(|(_, d)| d <= 1), "{ink:?} over {page:?} (grouped {grouped}): {worst:?}");
             } else {
                 let drift = (0..cpu4.len()).find(|&i| cpu4[i] != gpu4[i]);
                 assert_eq!(drift.map(at), None, "{ink:?} over {page:?}");
             }
         }
+    }
+}
+
+#[test]
+fn soft_clips_mark_the_glyphs_and_layers_they_contain() {
+    use crate::color::hex;
+    use crate::render::Kind;
+    use crate::{Cx, El, Env, Runtime, ScrollFade, ScrollSpec, col, text};
+    // A soft edge 60pt tall over a faded group and a lone faded text, a faded group below it:
+    // 0 a scroll fade, 1 a soft clip, 2 neither.
+    fn view(s: &u8, _: &mut Cx<u8>) -> El {
+        let dot = || col().size(4.0, 4.0).fill(hex("#ffffff").unwrap());
+        let group = |words: &str| col().opacity(0.85).child(text(words)).child(dot());
+        let edge = match *s {
+            0 => col().scroll(ScrollSpec::default()).scroll_fade(ScrollFade::strength(40.0)),
+            1 => col().clip_fade(0.0, 0.0, 0.0, 12.0),
+            _ => col(),
+        };
+        let list = edge.size(200.0, 60.0).child(col().child(group("Inside")).child(text("Lone").opacity(0.5)));
+        col().size(200.0, 200.0).child(list).child(group("Outside"))
+    }
+    for case in [0u8, 1, 2] {
+        let mut rt = Runtime::new(case, view, (200.0, 200.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        // Glyphs, and the faded groups' layers; the list's 60pt are 120 device pixels.
+        let faded: Vec<_> = rt.instances.iter()
+            .filter(|i| matches!(i.kind(), Some(Kind::Glyph)) || (matches!(i.kind(), Some(Kind::Layer)) && i.fill[3] < 1.0))
+            .collect();
+        let (inside, outside): (Vec<_>, Vec<_>) = faded.into_iter().partition(|i| i.rect[1] < 120.0);
+        let layers = |v: &[&Instance]| v.iter().filter(|i| matches!(i.kind(), Some(Kind::Layer))).count();
+        assert!(inside.len() >= 11 && layers(&inside) == 1, "case {case}: {} records inside", inside.len());
+        assert!(outside.len() >= 8 && layers(&outside) == 1, "case {case}: {} records outside", outside.len());
+        assert!(inside.iter().all(|i| i.masked() == (case < 2)), "case {case}: inside");
+        assert!(outside.iter().all(|i| !i.masked()), "case {case}: outside");
     }
 }

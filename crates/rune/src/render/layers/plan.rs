@@ -41,6 +41,9 @@ pub(super) struct Layer {
     /// The round hole its composite cuts (`El::cutout_circle`): centre, then the radii it's clear
     /// within and whole from, in window device pixels; zeros for none.
     pub(super) hole: [f32; 4],
+    /// Drawn inside a soft clip (`Instance::masked`): its composite keeps the flag, so a faded
+    /// layer lays its opaque texels over the page as Chromium's mask layer does.
+    pub(super) masked: bool,
 }
 
 /// What the planning walk knew when it reached a layer, before the frame settles it into a

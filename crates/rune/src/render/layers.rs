@@ -527,6 +527,7 @@ impl Renderer {
                         frame,
                         // A cached scope's `radii` name its node instead.
                         hole: if cache.is_some() { [0.0; 4] } else { i.radii },
+                        masked: i.masked(),
                     });
             } else if i.kind() == Some(Kind::LayerEnd) {
                     let Some(at) = self.layers.stack.pop() else { continue }; // A stray end closes nothing.
@@ -706,6 +707,7 @@ impl Renderer {
                     // A hit composites the same turned quad a miss drew: the turn belongs to the
                     // scope, not to the pass that filled its texture.
                     if let Some((angle, pivot)) = l.turn { quad = quad.turned(angle, pivot); }
+                    if l.masked { quad.mark_masked(); }
                     quad.fade = l.fade;
                     if (t.content_size[0] - rect[2]).abs() > 0.5 || (t.content_size[1] - rect[3]).abs() > 0.5 {
                         quad.uv = [0.0, 0.0, t.content_size[0], t.content_size[1]];
@@ -743,6 +745,7 @@ impl Renderer {
                     let mut quad = Instance::begin_layer(rect, l.clip, LayerSpec {
                         opacity: l.opacity, blend: l.blend, ..Default::default() });
                     if let Some((angle, pivot)) = l.turn { quad = quad.turned(angle, pivot); }
+                    if l.masked { quad.mark_masked(); }
                     quad.fade = l.fade;
                     quad.radii = l.hole;
                     staging.write_buffer(&t.quad, 0, bytemuck::bytes_of(&quad));

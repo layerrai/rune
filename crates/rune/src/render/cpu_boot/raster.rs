@@ -219,9 +219,19 @@ impl Surface {
         blend::over_rgba(self.row(x, y, 1), c);
     }
 
+    /// A glyph mask at rest on the window: inside a CSS mask (`masked`) as drawn in its clear
+    /// layer, else a translucent (`faded`) colour as a restored layer, an opaque one as Skia's A8
+    /// blit (`blend`'s `over_faded_mask`, `over_restored_mask`, `over_mask`).
     #[inline]
-    fn blend_mask(&mut self, x: u32, y: u32, c: [f32; 4], m: u8, faded: bool) {
-        if faded { blend::over_faded_mask(self.row(x, y, 1), c, m) } else { blend::over_mask(self.row(x, y, 1), c, m) }
+    fn blend_mask(&mut self, x: u32, y: u32, c: [f32; 4], m: u8, faded: bool, masked: bool) {
+        let p = self.row(x, y, 1);
+        if masked {
+            blend::over_faded_mask(p, c, m)
+        } else if faded {
+            blend::over_restored_mask(p, c, m)
+        } else {
+            blend::over_mask(p, c, m)
+        }
     }
 
     #[inline]
@@ -359,7 +369,7 @@ impl Painter<'_, '_> {
         let l = self.bins.layers[plan];
         let begin = &self.scene.instances[l.begin as usize];
         let clip = Clip::of_stops(begin, self.scene.fade_stops);
-        let opacity = begin.fill[3];
+        let (opacity, masked) = (begin.fill[3], begin.masked());
         let segs = self.segments(r, None, &clip);
         for (y, seg) in row_segments(&segs, r[1]..r[3]) {
             let py = y as f32 + 0.5;
@@ -374,7 +384,7 @@ impl Painter<'_, '_> {
                 let n = (b - a) as usize;
                 if self.depth == 0 {
                     let src = &self.layers[0].px[at..at + n];
-                    if opacity == 1.0 { blend::composite_row(self.surface.row(a, y, b - a), src) } else { blend::composite_row_by(self.surface.row(a, y, b - a), src, opacity) }
+                    if opacity == 1.0 { blend::composite_row(self.surface.row(a, y, b - a), src) } else { blend::composite_row_by(self.surface.row(a, y, b - a), src, opacity, masked) }
                     continue;
                 }
                 let (outer, inner) = self.layers.split_at_mut(self.depth);
@@ -405,7 +415,7 @@ impl Painter<'_, '_> {
                         continue;
                     }
                     if !l.additive && opacity > 0.0 {
-                        blend::over_layer(self.surface.row(x, y, 1), s, opacity);
+                        blend::over_layer(self.surface.row(x, y, 1), s, opacity, masked);
                         continue;
                     }
                 }

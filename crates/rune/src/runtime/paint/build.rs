@@ -53,6 +53,7 @@ impl RuntimeCore {
             self.keep_close(Some(node_parent), &mut layers, &mut active_cache, &mut glyph_count);
             self.close_layers(Some(node_parent), &mut layers, &mut active_cache, &mut glyph_count);
             self.keep_open(i, glyph_count);
+            let node_start = self.instances.len();
             let n = &self.tree.nodes[i];
             if n.material.is_some() {
                 self.paint.has_materials = true;
@@ -781,7 +782,24 @@ impl RuntimeCore {
                 in_cache, open_cache, skip_paint, is_flight, raised, own_scale_moving,
                 scale_motion, cover, own_turn, node_turn, turn_index, growth_bottom,
             });
+            self.mark_masked_paint(i, node_start, first_instance);
         }
         self.finish_paint_frame(layers, active_cache, glyph_count, video_signature, ambient)
+    }
+
+    /// Marks node `i`'s glyph masks and layer scopes, painted from `node_start` on, that a soft
+    /// clip contains (`Instance::mark_masked`): its own layer scopes, which open before
+    /// `first_instance`, inside an ancestor's; its content inside its own as well.
+    #[inline]
+    fn mark_masked_paint(&mut self, i: usize, node_start: usize, first_instance: usize) {
+        if node_start >= self.instances.len() { return; }
+        let nodes = &self.tree.nodes;
+        let inside = soft_edges::under_mask(nodes, &mut self.paint.mask_scratch, i);
+        let own = inside || soft_edges::is_mask(&nodes[i]);
+        if !own { return; }
+        let from = if inside { node_start } else { first_instance.max(node_start) };
+        for q in self.instances.get_mut(from..).into_iter().flatten() {
+            q.mark_masked();
+        }
     }
 }

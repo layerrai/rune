@@ -107,15 +107,15 @@ pub(super) fn opaque(c: [f32; 4]) -> [u8; 4] {
 /// one leaves the pixel, so neither needs its own case.
 #[inline]
 pub(super) fn composite_row(row: &mut [u8], src: &[[f32; 4]]) {
-    composite_row_by(row, src, 1.0)
+    composite_row_by(row, src, 1.0, false)
 }
 
 /// `composite_row` for a layer of any opacity. On x86-64 four pixels go at once, a channel to a
 /// register, through `over_rgba`'s operations in its order, so the bytes are the same. A faded
-/// layer's opaque texels blend as Chromium's (`over_layer`), a row holding any of them one at a
-/// time.
+/// layer's opaque texels blend as Chromium's (`over_layer`, `masked` as `Instance::masked`), a
+/// row holding any of them one at a time.
 #[inline]
-pub(super) fn composite_row_by(row: &mut [u8], src: &[[f32; 4]], opacity: f32) {
+pub(super) fn composite_row_by(row: &mut [u8], src: &[[f32; 4]], opacity: f32, masked: bool) {
     let n = (row.len() / 4).min(src.len());
     let fading = opacity > 0.0 && opacity < 1.0;
     #[cfg(target_arch = "x86_64")]
@@ -130,7 +130,7 @@ pub(super) fn composite_row_by(row: &mut [u8], src: &[[f32; 4]], opacity: f32) {
     #[cfg(not(target_arch = "x86_64"))]
     let done = 0;
     for (p, s) in row[done * 4..n * 4].as_chunks_mut::<4>().0.iter_mut().zip(&src[done..n]) {
-        if fading && s[3] == 1.0 { over_layer(p, *s, opacity) } else { over_rgba(p, s.map(|v| v * opacity)) }
+        if fading && s[3] == 1.0 { over_layer(p, *s, opacity, masked) } else { over_rgba(p, s.map(|v| v * opacity)) }
     }
 }
 
@@ -206,24 +206,37 @@ pub(super) fn mask_byte(cov: f32) -> u8 {
 }
 
 /// An opaque texel `c` of a layer at `opacity` over B, G, R, A pixel `p`, as Chromium composites
-/// an element with CSS `opacity` in a composited scroller: Skia restores the element's layer onto
-/// the scroller's clear tile as `(c·(a+1)) >> 8` with alpha `a`, the opacity byte, and the
-/// compositor lays the tile over the page, rounding the destination term:
-/// `+ div255(d·(255 − a))`. The GPU returns both terms as whole steps (shader.wgsl's layer
-/// branch), so its round-to-nearest writes the same sum.
+/// an element with CSS `opacity`. Painted onto the page, Skia restores the element's layer as its
+/// S32 blend row does, `(c·(a+1) + d·(255 − a)) >> 8` with `a` the opacity byte
+/// ([`over_restored`]). Inside a CSS mask (`masked`, `Instance::masked`) the layer restores onto
+/// the mask's clear layer as `(c·(a+1)) >> 8` with alpha `a`, and that layer lays over the page,
+/// rounding the destination term: `+ div255(d·(255 − a))` ([`over_faded`]). The GPU writes the
+/// same bytes (shader.wgsl's layer branch).
 #[inline]
-pub(super) fn over_layer(p: &mut [u8], c: [f32; 4], opacity: f32) {
-    over_faded(p, [c[2], c[1], c[0]].map(|v| q(v * 255.0)), 255, q(opacity * 255.0));
+pub(super) fn over_layer(p: &mut [u8], c: [f32; 4], opacity: f32, masked: bool) {
+    let (bgr, a) = ([c[2], c[1], c[0]].map(|v| q(v * 255.0)), q(opacity * 255.0));
+    if masked { over_faded(p, bgr, 255, a) } else { over_restored(p, bgr, 255, a) }
 }
 
-/// A glyph mask of premultiplied translucent colour `c` (a lone text's folded opacity) at
-/// coverage byte `m` over B, G, R, A pixel `p`: Skia's A8 blit of the opaque colour into the
-/// element's clear layer, `(c·(m+1)) >> 8` with alpha `(255·(m+1)) >> 8`, then that layer
-/// composited as [`over_layer`] composites a texel. shader.wgsl's translucent `gray_mask`.
+/// A glyph mask of premultiplied colour `c` at coverage byte `m` inside a CSS mask
+/// (`Instance::masked`), over B, G, R, A pixel `p`: Skia's A8 blit of the opaque colour into the
+/// mask's clear layer, `(c·(m+1)) >> 8` with alpha `(255·(m+1)) >> 8`, scaled by the folded
+/// opacity byte when the text fades, then that layer over the page as [`over_layer`] lays a
+/// masked texel. shader.wgsl's masked `gray_mask`.
 #[inline]
 pub(super) fn over_faded_mask(p: &mut [u8], c: [f32; 4], m: u8) {
     let a = c[3];
     over_faded(p, [c[2], c[1], c[0]].map(|v| q(v / a * 255.0)), m, q(a * 255.0));
+}
+
+/// A glyph mask of premultiplied translucent colour `c` (a lone text's folded opacity) at
+/// coverage byte `m` over B, G, R, A pixel `p` on the page: Skia's A8 blit of the opaque colour
+/// into the element's clear layer, then that layer restored as [`over_layer`] restores a texel on
+/// the page. shader.wgsl's translucent `gray_mask`.
+#[inline]
+pub(super) fn over_restored_mask(p: &mut [u8], c: [f32; 4], m: u8) {
+    let a = c[3];
+    over_restored(p, [c[2], c[1], c[0]].map(|v| q(v / a * 255.0)), m, q(a * 255.0));
 }
 
 /// Colour bytes `bgr` at coverage `m` drawn into a clear layer, the layer scaled by opacity
@@ -238,6 +251,25 @@ fn over_faded(p: &mut [u8], bgr: [u8; 3], m: u8, a: u8) {
         *px = (s + div255(u32::from(*px) * keep)) as u8;
     }
     p[3] = (alpha + div255(u32::from(p[3]) * keep)) as u8;
+}
+
+/// Colour bytes `bgr` at coverage `m` drawn into a clear layer, the layer restored onto pixel
+/// `p` at opacity byte `a` in 1/256 steps: `(s·(a+1) + d·k) >> 8`, `s` the layer texel, where
+/// `k = 256 − div255(A·(a+1))` of its alpha `A` keeps `255 − a` of a covered pixel and all of an
+/// uncovered one. The GPU weighs the destination by alpha `1 − k/256` exactly and lowers the
+/// colour term by half a step, plus 1/1024, so the target's rounding floors the sum; a colour
+/// term under half a step can't go below zero there, so the destination term alone rounds,
+/// half up. The alpha is rounded as the GPU stores it.
+#[inline]
+fn over_restored(p: &mut [u8], bgr: [u8; 3], m: u8, a: u8) {
+    let (m1, a1) = (u32::from(m) + 1, u32::from(a) + 1);
+    let keep = 256 - div255(((255 * m1) >> 8) * a1);
+    for (px, c) in p.iter_mut().zip(bgr) {
+        let s = ((u32::from(c) * m1) >> 8) * a1;
+        let d = u32::from(*px) * keep;
+        *px = (if s < 128 { (d + 128) >> 8 } else { (s + d) >> 8 }) as u8;
+    }
+    p[3] = q(((256 - keep) * 255 + u32::from(p[3]) * keep) as f32 / 256.0);
 }
 
 /// `v / 255` rounded to nearest, as Skia's arm64 `div255` (`(v + 127) / 255`).

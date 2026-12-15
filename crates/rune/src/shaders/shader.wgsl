@@ -400,6 +400,16 @@ fn fragment_kind(i: Out) -> f32 {
     return i.params.y;
 }
 
+// Bytes (s + d·keep) >> 8 on a byte surface, s a colour term in 1/256 steps: alpha
+// 1 − keep/256 weighs the destination exactly, and the colour term less half a step, plus
+// 1/1024, makes the target's round-to-nearest floor the sum. A colour term under half a step
+// can't go below zero there, so the destination term alone rounds, half up
+// (cpu_boot::blend `over_restored`).
+fn restored(s: vec3<f32>, keep: f32) -> vec4<f32> {
+    let lift = select(s / 256.0 - vec3<f32>(0.5 - 1.0 / 1024.0), vec3<f32>(0.0), s < vec3<f32>(128.0));
+    return vec4<f32>(lift / 255.0, 1.0 - keep / 256.0);
+}
+
 @fragment
 fn fs(i: Out) -> @location(0) vec4<f32> {
     if (fragment_kind(i) == 8.0) {
@@ -443,14 +453,18 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
         if (color.a == 1.0 && cover == 1.0 && i.fill.a > 0.0 && i.fill.a < 1.0 && !additive
             && i.border.y == 0.0 && i.uv.z == 0.0 && projection.z == 0.0 && g.flags.y > 0.5) {
             // An opaque texel of a fading layer on a byte surface, as Chromium composites an
-            // element with CSS opacity in a composited scroller: Skia restores the layer onto
-            // the scroller's clear tile as (c·(a+1)) >> 8 with alpha a, the opacity byte, and the
-            // compositor lays the tile over the page rounding d·(255 − a)/255. Both returned
-            // terms are whole steps, so the target's round-to-nearest gives that sum
+            // element with CSS opacity. On the page Skia restores it as (c·(a+1) + d·(255 − a))
+            // >> 8, a the opacity byte (`restored`). Inside a CSS mask (`border.x`,
+            // Instance::masked) it restores onto the mask's clear layer as (c·(a+1)) >> 8 with
+            // alpha a, and that layer lays over the page rounding d·(255 − a)/255: both returned
+            // terms are whole steps, so the target's round-to-nearest gives the sum
             // (cpu_boot::blend `over_layer`).
-            let a = round(i.fill.a * 255.0);
-            let s = floor(round(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) * (a + 1.0) / 256.0);
-            return vec4<f32>(s / 255.0, a / 255.0);
+            let a1 = round(i.fill.a * 255.0) + 1.0;
+            let c = round(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0);
+            if (i.border.x != 0.0) {
+                return vec4<f32>(floor(c * a1 / 256.0) / 255.0, (a1 - 1.0) / 255.0);
+            }
+            return restored(c * a1, 256.0 - a1);
         }
         return color * i.fill.a * cover;
     }
@@ -675,7 +689,7 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     let gray_mask = kind == 2.0 && i.radii.w == 0.0 && i.radii.x == 0.0 && i.params.x == 0.0 && i.uv.z == 0.0 && i.params.w >= 0.0;
     // Keep float layers, dual-source, outline/filtered glyphs and atlas population unchanged.
     if (g.flags.y > 0.5 && projection.z == 0.0 && (flat_fill || gray_mask)) {
-        if (gray_mask && i.fill.a == 1.0) {
+        if (gray_mask && i.fill.a == 1.0 && i.border.x == 0.0) {
             // An opaque colour's mask blends as Skia's blit_mask_d32_a8_opaque does it:
             // (c·(m+1) >> 8) + (d·(256−m) >> 8). The source alpha m/256 gives the second term
             // exactly; the colour sits 1/1024 above the half step below c·(m+1) >> 8, so the
@@ -687,19 +701,22 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
             return vec4<f32>(lift / 255.0, m / 256.0);
         }
         if (gray_mask && i.fill.a > 0.0) {
-            // A translucent colour is a lone text's folded opacity (theme inks are opaque). As
-            // Chromium draws it in a composited scroller: the glyph's A8 blit into the element's
-            // clear layer, (c·(m+1)) >> 8 with alpha (255·(m+1)) >> 8, that layer restored onto
-            // the scroller's clear tile scaled by the opacity byte plus one (>> 8), and the tile
-            // laid over the page rounding the destination term. Both returned terms are whole
-            // steps, so the target's round-to-nearest gives the sum (cpu_boot::blend
-            // `over_faded_mask`).
+            // The glyph's A8 blit into a clear layer, (c·(m+1)) >> 8 with alpha
+            // (255·(m+1)) >> 8. Inside a CSS mask (`border.x`, Instance::masked) that is the
+            // mask's layer: scaled by a lone text's folded opacity byte plus one (>> 8) and laid
+            // over the page rounding the destination term, both returned terms whole steps so
+            // the target's round-to-nearest gives the sum (cpu_boot::blend `over_faded_mask`).
+            // On the page a translucent colour's own layer restores as a faded element's does
+            // (`restored`, cpu_boot::blend `over_restored_mask`).
             let m1 = round(clamp(glyph_cov * clipped, 0.0, 1.0) * 255.0) + 1.0;
             let a1 = round(i.fill.a * 255.0) + 1.0;
             let c = round(clamp(i.fill.rgb / i.fill.a, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0);
-            let s = floor(floor(c * m1 / 256.0) * a1 / 256.0);
-            let alpha = floor(floor(255.0 * m1 / 256.0) * a1 / 256.0);
-            return vec4<f32>(s / 255.0, alpha / 255.0);
+            let s = floor(c * m1 / 256.0);
+            let alpha = floor(255.0 * m1 / 256.0);
+            if (i.border.x != 0.0) {
+                return vec4<f32>(floor(s * a1 / 256.0) / 255.0, floor(alpha * a1 / 256.0) / 255.0);
+            }
+            return restored(s * a1, 256.0 - floor((alpha * a1 + 127.0) / 255.0));
         }
         return round(clamp(source, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0) / 255.0;
     }

@@ -34,3 +34,36 @@ pub(in crate::runtime) fn in_fade(r: [f32; 4], clip: [f32; 4], width: [f32; 4], 
         || (width[2] > 0.0 && r[2] > origin[2] - width[2] && r[0] < clip[2])
         || (width[3] > 0.0 && r[3] > origin[3] - width[3] && r[1] < clip[3])
 }
+
+/// Whether node `n` clips its subtree softly (`El::clip_fade`, or a viewport's
+/// `El::scroll_fade` whatever it hides now), as a CSS `mask-image` does: Chromium draws such a
+/// subtree into a clear layer, then composites that layer over the page.
+#[inline]
+pub(in crate::runtime) fn is_mask(n: &crate::runtime::types::Node) -> bool {
+    (n.scroll.is_some() && n.scroll_edges.fade > 0.0) || n.vis.clip.is_some_and(|f| f != [0.0; 4])
+}
+
+/// Whether node `i` sits inside a soft clip ([`is_mask`] on an ancestor), memoized in `memo`
+/// (0 unknown, 1 outside, 2 inside), one entry per node.
+pub(in crate::runtime) fn under_mask(nodes: &[crate::runtime::types::Node], memo: &mut [u8], i: usize) -> bool {
+    let mut at = i;
+    let inside = loop {
+        if memo[at] != 0 { break memo[at] == 2; }
+        match nodes[at].parent {
+            None => break false,
+            Some(p) if is_mask(&nodes[p]) => break true,
+            Some(p) => at = p,
+        }
+    };
+    // Every node walked shares the answer: none of their parents below `at` is a mask.
+    let mark = if inside { 2 } else { 1 };
+    let mut j = i;
+    while memo[j] == 0 {
+        memo[j] = mark;
+        match nodes[j].parent {
+            Some(p) if j != at => j = p,
+            _ => break,
+        }
+    }
+    inside
+}

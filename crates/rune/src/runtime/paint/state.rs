@@ -104,6 +104,8 @@ pub(crate) struct PaintState {
     /// resolve its anchor and was suppressed.
     pub(in crate::runtime) unresolved_anchor_warnings: HashSet<(String, String)>,
     pub(super) dissolve_scratch: Vec<bool>,
+    /// Per node: inside a soft clip (`soft_edges::under_mask`), 0 not yet known.
+    pub(super) mask_scratch: Vec<u8>,
     pub(in crate::runtime) glyph_scratch: Vec<GlyphQuad>,
     pub(super) deco_scratch: Vec<PaintedDeco>,
     pub(super) pill_icons_scratch: Vec<crate::text::PillIcon>,
@@ -216,6 +218,7 @@ impl PaintState {
             last_anchor_targets: HashMap::default(),
             unresolved_anchor_warnings: HashSet::default(),
             dissolve_scratch: Vec::new(),
+            mask_scratch: Vec::new(),
             glyph_scratch: Vec::new(),
             deco_scratch: Vec::new(),
             pill_icons_scratch: Vec::new(),
@@ -274,6 +277,7 @@ impl PaintState {
         shrink_vec(&mut self.layer_paint_order, 32);
         shrink_vec(&mut self.lifted_anchors, 16);
         shrink_vec(&mut self.dissolve_scratch, 32);
+        shrink_vec(&mut self.mask_scratch, nf);
         shrink_clear(&mut self.glyph_scratch, 64);
         shrink_clear(&mut self.deco_scratch, 32);
         shrink_clear(&mut self.pill_icons_scratch, 16);

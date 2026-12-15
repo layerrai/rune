@@ -437,6 +437,25 @@ impl Instance {
         self.fade[3] = pack_clip_radii(self.clip, radii);
     }
 
+    /// Marks an atlas glyph mask or a layer scope drawn inside a soft clip (`El::clip_fade`,
+    /// `El::scroll_fade`). Chromium draws a CSS `mask-image` subtree into a clear layer and
+    /// composites that over the page, which rounds a byte surface differently from drawing
+    /// onto the page itself (cpu_boot::blend `over_faded`). The mark is `border[0]`, which
+    /// neither record uses; outline glyphs keep their record there and stay unmarked.
+    #[inline]
+    pub(crate) fn mark_masked(&mut self) {
+        let mask_glyph = matches!(self.kind(), Some(Kind::Glyph)) && self.radii[3] <= 0.0 && self.border == [0.0; 4];
+        if mask_glyph || matches!(self.kind(), Some(Kind::Layer)) {
+            self.border[0] = 1.0;
+        }
+    }
+
+    /// Whether [`Self::mark_masked`] marked this glyph or layer scope.
+    #[inline]
+    pub(crate) const fn masked(&self) -> bool {
+        self.border[0] != 0.0
+    }
+
     /// Begin an isolated scope. `bounds` is a device-pixel `[x, y, w, h]` content bound, including
     /// native surfaces. Primitive bounds (including shadow support) expand it during prepare.
     pub fn begin_layer(bounds: [f32; 4], clip: [f32; 4], spec: LayerSpec) -> Self {

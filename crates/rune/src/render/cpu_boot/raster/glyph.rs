@@ -52,10 +52,12 @@ impl Painter<'_, '_> {
         let span = if i.uv[2] > 0.0 { [i.uv[2], i.uv[3]] } else { [i.rect[2], i.rect[3]] };
         let table = self.pow.index(e);
         // A mask at rest on the window blends as Chromium's (shader.wgsl's byte-surface
-        // `gray_mask`): an opaque colour as Skia's A8 blit (`blend::over_mask`), a translucent
-        // one, a lone text's folded opacity, as a faded layer (`blend::over_faded_mask`).
+        // `gray_mask`): inside a CSS mask as drawn into its clear layer
+        // (`blend::over_faded_mask`); else an opaque colour as Skia's A8 blit (`blend::over_mask`)
+        // and a translucent one, a lone text's folded opacity, as a restored layer
+        // (`blend::over_restored_mask`).
         let skia_mask = self.depth == 0 && i.fill[3] > 0.0 && i.radii[0] == 0.0 && turn == 0.0 && i.uv[2] == 0.0 && e >= 0.0;
-        let faded = i.fill[3] < 1.0;
+        let (faded, masked) = (i.fill[3] < 1.0, i.masked());
         let mut count = 0;
         let segs = self.segments(r, None, clip);
         for (y, seg) in row_segments(&segs, r[1]..r[3]) {
@@ -75,7 +77,7 @@ impl Painter<'_, '_> {
                     let a = if px >= whole.0 && px <= whole.1 { 1.0 } else { clip.alpha([px, py]) };
                     let cov = self.pow.tables[table].1[v as usize];
                     if skia_mask {
-                        self.surface.blend_mask(x, y, i.fill, blend::mask_byte(cov * a), faded);
+                        self.surface.blend_mask(x, y, i.fill, blend::mask_byte(cov * a), faded, masked);
                     } else {
                         self.put(x, y, i.fill.map(|f| f * cov * a));
                     }
