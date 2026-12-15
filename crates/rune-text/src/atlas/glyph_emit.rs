@@ -7,6 +7,19 @@ use super::fill::Residency;
 /// ([`TextSystem::set_glide`]): a glyph has at most this many masks for each x phase.
 pub const GLIDE_PHASES: u8 = 4;
 
+/// The device row a line's baseline at device `y` draws on, as Chromium paints text laid out
+/// `scale` device px a CSS px: LayoutNG rounds each text fragment's top to a whole CSS px (half
+/// up, from its 1/64 px layout grid) before it draws, and the fragment's ascent is whole CSS
+/// px, so the baseline lands on a whole CSS px too. At 2x every baseline sits on an even row.
+/// A `scale` that isn't positive and finite keeps the nearest device row.
+pub fn css_baseline(y: f32, scale: f32) -> f32 {
+    if !(scale.is_finite() && scale > 0.0) || !y.is_finite() {
+        return y.round();
+    }
+    let css = (y / scale * 64.0).round() / 64.0;
+    ((css + 0.5).floor() * scale).round()
+}
+
 pub(super) fn first_line_in_band(layout: &Layout<Ink>, band_start: f32) -> usize {
     let mut lo = 0;
     if band_start > 0.0 {
@@ -104,6 +117,7 @@ impl TextSystem {
         band: std::ops::Range<f32>,
         out: &mut Vec<GlyphQuad>,
     ) {
+        let rows = self.baseline_rows(k);
         let mut table = std::mem::take(&mut self.cluster_scratch);
         let mut coords = std::mem::take(&mut self.coords_scratch);
         let lo = first_line_in_band(layout, band.start);
@@ -122,7 +136,7 @@ impl TextSystem {
                     continue;
                 }
                 let face = Face::of(&glyph_run, &mut coords);
-                let baseline = (origin[1] + face.baseline * k).round();
+                let baseline = rows.at(origin[1] + face.baseline * k);
                 let mut rel = glyph_run.offset();
                 for g in glyph_run.glyphs() {
                     let cluster_byte = if need_bytes {
@@ -163,10 +177,11 @@ impl TextSystem {
         if (band.start > 0.0 && tpl.block_max < band.start) || tpl.block_min > band.end {
             return;
         }
+        let rows = self.baseline_rows(k);
         let mut cursor = 0usize;
         for slot in &tpl.slots {
             let f = &tpl.faces[slot.face as usize];
-            let baseline = (origin[1] + f.face.baseline * k).round();
+            let baseline = rows.at(origin[1] + f.face.baseline * k);
             let ink = if self.ink_spans.is_empty() { 0 } else { self.ink_at(slot.byte, &mut cursor) };
             let byte = if bytes { slot.byte } else { 0 };
             let at = if k == 1.0 {
@@ -201,9 +216,10 @@ impl TextSystem {
         // `ink_spans` holds the cell's own spans, so byte 0 is the cell's grapheme.
         let mut cursor = 0usize;
         let ink = if self.ink_spans.is_empty() { 0 } else { self.ink_at(0, &mut cursor) };
+        let rows = self.baseline_rows(k);
         for g in &run.glyphs[glyphs] {
             let face = &run.faces[g.face as usize];
-            let baseline = (origin[1] + face.face.baseline * k).round();
+            let baseline = rows.at(origin[1] + face.face.baseline * k);
             let pen = if k == 1.0 { [origin[0] + g.x, baseline + g.y] } else { [origin[0] + g.x * k, baseline + g.y * k] };
             self.push_glyph(&face.face, &face.coords, g.id, pen, k, ink, at as u32, out);
         }
@@ -438,6 +454,45 @@ impl TextSystem {
     #[doc(hidden)]
     pub fn set_glide(&mut self, glide: [f32; 2]) {
         self.glide = glide;
+    }
+
+    /// Sets the device px a layout px spans (the window's scale factor), which baselines snap to
+    /// where pens follow Chromium's placement ([`Self::baseline_rows`]). `1.0` until set; the
+    /// runtime sets it every paint frame.
+    #[doc(hidden)]
+    pub fn set_layout_scale(&mut self, scale: f32) {
+        self.layout_scale = scale;
+    }
+
+    /// The device px a layout px spans ([`Self::set_layout_scale`]).
+    #[doc(hidden)]
+    pub fn layout_scale(&self) -> f32 { self.layout_scale }
+
+    /// How the baselines of glyphs placed next round to device rows, for a text magnified `k`
+    /// times: on whole layout px ([`css_baseline`]) where pens follow Chromium's placement
+    /// ([`Self::quarter_pens`]) and the text rests at its own size; otherwise, a magnified or
+    /// gliding text or a CoreGraphics mode, on the nearest device row.
+    #[doc(hidden)]
+    pub fn baseline_rows(&mut self, k: f32) -> BaselineRows {
+        let css = k == 1.0 && self.glide[1] == 0.0 && self.layout_scale != 1.0 && self.quarter_pens();
+        BaselineRows(if css { Some(self.layout_scale) } else { None })
+    }
+}
+
+/// How baselines round to device rows ([`TextSystem::baseline_rows`]): on whole layout px of
+/// the held scale, or with none, on the nearest device row.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BaselineRows(pub Option<f32>);
+
+impl BaselineRows {
+    /// The device row a baseline at device `y` draws on.
+    #[inline]
+    pub fn at(self, y: f32) -> f32 {
+        match self.0 {
+            Some(scale) => css_baseline(y, scale),
+            None => y.round(),
+        }
     }
 }
 

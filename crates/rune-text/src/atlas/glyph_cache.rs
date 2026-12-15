@@ -287,6 +287,7 @@ impl TextSystem {
         let (start, end) = entry.lines[i];
         let (mut face, mut baseline, mut size) = (None, 0.0, 0.0);
         let quarters = self.quarter_pens();
+        let rows = self.baseline_rows(k);
         for gi in start as usize..end as usize {
             if entry.clock != self.atlas.clock {
                 // A page went: every mask is looked up again.
@@ -296,7 +297,7 @@ impl TextSystem {
             let g = entry.glyphs[gi];
             let f = &entry.faces[g.face as usize];
             if face != Some(g.face) {
-                (face, baseline, size) = (Some(g.face), (origin[1] + f.0.baseline * k).round(), f.0.size * k);
+                (face, baseline, size) = (Some(g.face), rows.at(origin[1] + f.0.baseline * k), f.0.size * k);
             }
             let at = if k == 1.0 { [origin[0] + g.rel + g.x, baseline + g.y] }
                 else { [origin[0] + (g.rel + g.x) * k, baseline + g.y * k] };

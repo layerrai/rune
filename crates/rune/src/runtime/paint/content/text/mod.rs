@@ -480,7 +480,8 @@ impl RuntimeCore {
                     let complete = self.text.atlas.page_count() < 8
                         && em * s * raster <= max_em_px
                         && self.text.emit_key() == emit_key;
-                    let meta = quads::QuadMeta { key, origin, cull, bounds, margin, lead, ltr_unindented };
+                    let row_step = self.text.baseline_rows(raster).0.unwrap_or(1.0);
+                    let meta = quads::QuadMeta { key, origin, cull, bounds, margin, lead, ltr_unindented, row_step };
                     let src = if any_culled { &self.paint.quad_inst_scratch[..] } else { &self.instances[start..] };
                     self.paint.text_quads.insert(node, piece_index, layout_id, meta, complete, src, &self.paint.pages_scratch);
                 } else {

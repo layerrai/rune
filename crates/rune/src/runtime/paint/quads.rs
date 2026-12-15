@@ -28,6 +28,10 @@ pub(in crate::runtime) struct QuadMeta {
     /// Minimum `[x, y]` origin needed to keep every glyph pen in `band` non-negative.
     pub(in crate::runtime) lead: [f32; 2],
     pub(in crate::runtime) ltr_unindented: bool,
+    /// Device px a step of the rows its baselines sit on spans: `1.0` for device rows, the
+    /// layout scale where they snap to whole layout px ([`crate::text::BaselineRows`]), so a
+    /// translation reuses its quads only by whole steps.
+    pub(in crate::runtime) row_step: f32,
 }
 
 pub(in crate::runtime) struct CachedQuads<'a> {
@@ -168,6 +172,7 @@ fn translation_delta(
         if !d.is_finite()
             || d == 0.0
             || d != d.trunc()
+            || (d / meta.row_step).fract() != 0.0
             || meta.origin[1] + d != origin[1]
             || (origin[1] * 256.0).fract() != 0.0
             || origin[1].abs() >= MAX_COORD

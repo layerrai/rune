@@ -134,3 +134,89 @@ fn set_ink_spans_overlap_path_scales_linearly() {
         "doubling overlapping ink spans should scale ~2x, not ~4x (s200={s200}, s400={s400})"
     );
 }
+
+/// Chromium's row for a text fragment whose layout baseline sits at `css` CSS px, `scale`
+/// device px a CSS px: LayoutNG rounds the fragment's top (its baseline less a whole-px ascent)
+/// to a whole CSS px, half up, as `LayoutUnit::Round` does, then the page scales it.
+fn chromium_row(css: f32, scale: f32) -> f32 { (css + 0.5).floor() * scale }
+
+/// Measured in Chrome 156 at 2x: a fragment whose top sits at 9 + f CSS px draws its glyph on
+/// rows 25..53 for f up to 0.484375 (the largest 1/64 below a half) and on rows 27..55 from
+/// f = 0.5 on, so text moves only in whole CSS px. Layout baselines a quarter px off a whole
+/// one (302.25, the sidebar's flex-centred rows) draw a whole row higher than the nearest
+/// device row, and half-px ones (32.5) a whole row lower.
+#[test]
+fn css_baseline_rounds_to_whole_css_px_half_up_as_chromium_paints() {
+    for (css, row) in [(302.25, 604.0), (302.5, 606.0), (149.75, 300.0), (32.5, 66.0), (32.0, 64.0), (9.484_375, 18.0), (9.5, 20.0)] {
+        assert_eq!(css_baseline(css * 2.0, 2.0), row, "{css} CSS px at 2x");
+        assert_eq!(css_baseline(css * 2.0, 2.0), chromium_row(css, 2.0));
+    }
+    // f32 noise below Chromium's 1/64 grid lands on the grid first, so a tie stays a tie.
+    assert_eq!(css_baseline(604.5_f32.next_down(), 2.0), 604.0);
+    assert_eq!(css_baseline(605.000_03, 2.0), 606.0);
+    assert_eq!(css_baseline(604.999_97, 2.0), 606.0);
+    // 1x: a whole CSS px is a device row.
+    assert_eq!(css_baseline(14.5, 1.0), 15.0);
+    // A fractional scale lands on whole CSS px, then on the nearest device row as Skia does.
+    assert_eq!(css_baseline(10.0, 1.5), 11.0);
+    // No usable scale keeps the nearest device row.
+    for scale in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(css_baseline(604.5, scale), 605.0, "scale {scale}");
+    }
+}
+
+/// Rows snap to whole layout px only where pens follow Chromium's placement, for a text at rest
+/// at its own size and laid out at another scale than the device's.
+#[test]
+fn baseline_rows_snap_only_for_resting_text_in_chromiums_placement() {
+    let mut text = TextSystem::default();
+    text.set_font_smoothing(FontSmoothing::WindfoilChromium);
+    assert_eq!(text.baseline_rows(1.0), BaselineRows(None), "1x until the runtime sets a scale");
+    text.set_layout_scale(2.0);
+    assert!(text.quarter_pens());
+    assert_eq!(text.baseline_rows(1.0), BaselineRows(Some(2.0)));
+    assert_eq!(text.baseline_rows(1.25), BaselineRows(None), "a magnified text keeps device rows");
+    text.set_glide([0.0, 0.25]);
+    assert_eq!(text.baseline_rows(1.0), BaselineRows(None), "a gliding text keeps device rows");
+    text.set_glide([0.0; 2]);
+    let key = text.emit_key();
+    text.set_layout_scale(3.0);
+    assert_ne!(text.emit_key(), key, "quads drawn at one scale's rows don't stand for another's");
+    text.set_font_smoothing(FontSmoothing::On);
+    if !text.quarter_pens() {
+        assert_eq!(text.baseline_rows(1.0), BaselineRows(None), "CoreGraphics' own text keeps device rows");
+    }
+    assert_eq!(BaselineRows(None).at(604.5), 605.0);
+    assert_eq!(BaselineRows(Some(2.0)).at(604.5), 604.0);
+}
+
+/// Through the drawn quads: `Off` on Apple platforms (a Mac browser's antialiased text) at 2x
+/// moves a line's glyphs in whole CSS px as its origin steps by quarter device px, landing on
+/// [`css_baseline`]'s row; the cached path replays the same rows.
+#[test]
+fn off_glyphs_land_on_whole_css_px_rows_at_2x_on_apple_platforms() {
+    if !coretext_match::apple_coverage() {
+        return;
+    }
+    let mut text = TextSystem::default();
+    text.set_font_smoothing(FontSmoothing::Off);
+    text.set_layout_scale(2.0);
+    let layout = text.layout_rich("Hx", &[], TextStyle::new(13.0, 400.0), 2.0, None);
+    let baseline = layout.get(0).unwrap().metrics().baseline;
+    let mut top = None;
+    for i in 0..32 {
+        let y = 600.0 + i as f32 / 4.0;
+        let mut quads = Vec::new();
+        text.glyphs_for_layout(&layout, 2.0, [40.0, y], false, &mut quads);
+        assert_eq!(quads.len(), 2);
+        let row = css_baseline(y + baseline, 2.0);
+        assert_eq!(row % 2.0, 0.0, "an even row at 2x for origin {y}");
+        let above = *top.get_or_insert(row - quads[0].rect[1]);
+        assert_eq!(quads[0].rect[1], row - above, "origin {y} draws on Chromium's row");
+        let mut cached = Vec::new();
+        text.glyphs_in_band_cached(&layout, [40.0, y], 1.0, false, f32::NEG_INFINITY..f32::INFINITY, &mut cached);
+        let mut cached_again = Vec::new();
+        text.glyphs_in_band_cached(&layout, [40.0, y], 1.0, false, f32::NEG_INFINITY..f32::INFINITY, &mut cached_again);
+        assert_eq!(cached_again.iter().map(|q| q.rect).collect::<Vec<_>>(), quads.iter().map(|q| q.rect).collect::<Vec<_>>(), "replay at {y}");
+    }
+}

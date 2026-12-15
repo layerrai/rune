@@ -110,6 +110,8 @@ impl RuntimeCore {
                 }
             }
         }
+        // Baselines in Chromium's placement snap to whole layout px of this scale.
+        self.text.set_layout_scale(s);
         if let Some(after) = self.text.begin_frame_pinned(pinned_pages) {
             self.schedule_wakes([after]);
         }

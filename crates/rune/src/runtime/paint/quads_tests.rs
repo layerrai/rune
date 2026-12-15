@@ -400,6 +400,7 @@ fn incomplete_or_empty_text_quads_entries_never_serve_translated_hits() {
         margin: 40.0,
         lead: [0.0, 0.0],
         ltr_unindented: true,
+        row_step: 1.0,
     };
 
     let mut tq = TextQuads::new();
@@ -420,4 +421,34 @@ fn incomplete_or_empty_text_quads_entries_never_serve_translated_hits() {
     assert!(tq.get(empty_id, 0, layout_id, 42, [20.0, 30.0], clip, 1.0, 1.0).is_some());
     assert!(tq.get(empty_id, 0, layout_id, 42, [20.0, 34.0], clip, 1.0, 1.0).is_none());
     assert!(tq.get(empty_id, 0, layout_id, 42, [20.5, 30.0], clip, 1.25, 1.0).is_none());
+}
+
+#[test]
+fn quads_on_whole_layout_px_baselines_translate_only_by_whole_layout_px() {
+    // Baselines snapped to whole layout px (`BaselineRows`) move with the text only in steps of
+    // the layout scale, so a cached piece may be reused by a translation of whole steps only.
+    let mut rt = Runtime::new((), |_, _| text("seed").key("s"), (120.0, 60.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    let layout = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("s")).unwrap()
+        .text_layout.as_ref().unwrap().single().unwrap().clone();
+    let layout_id = rt.text.layout_id(&layout).unwrap();
+    let sample = *rt.instances.iter().find(|i| i.params[1] == KIND_GLYPH).unwrap();
+    let clip = [0.0, 0.0, 240.0, 120.0];
+    let meta = QuadMeta {
+        key: 42,
+        origin: [20.0, 30.0],
+        cull: [sample.rect[0] + sample.rect[2], sample.rect[1] + sample.rect[3], sample.rect[0], sample.rect[1]],
+        bounds: [sample.rect[0], sample.rect[1], sample.rect[0] + sample.rect[2], sample.rect[1] + sample.rect[3]],
+        margin: 40.0,
+        lead: [0.0, 0.0],
+        ltr_unindented: true,
+        row_step: 2.0,
+    };
+    let mut tq = TextQuads::new();
+    let id = NodeId(1001);
+    tq.insert(id, 0, layout_id, meta, true, &[sample], &[(0, 16)]);
+    assert!(tq.get(id, 0, layout_id, 42, [20.0, 31.0], clip, 1.0, 1.0).is_none(), "an odd device row may move the baseline 0 or 2 rows");
+    assert!(tq.get(id, 0, layout_id, 42, [20.0, 33.0], clip, 1.0, 1.0).is_none());
+    assert_eq!(tq.get(id, 0, layout_id, 42, [20.0, 34.0], clip, 1.0, 1.0).unwrap().delta, [0.0, 4.0]);
+    assert_eq!(tq.get(id, 0, layout_id, 42, [21.0, 30.0], clip, 1.0, 1.0).unwrap().delta, [1.0, 0.0], "x pens don't snap to layout px");
 }

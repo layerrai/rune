@@ -50,7 +50,7 @@ pub use atlas::fill::QueuedFill;
 #[doc(hidden)]
 pub use atlas::fill_bench;
 #[doc(hidden)]
-pub use atlas::glyph_emit::GLIDE_PHASES;
+pub use atlas::glyph_emit::{css_baseline, BaselineRows, GLIDE_PHASES};
 pub use atlas::mask_cache;
 pub use block::Block;
 #[doc(hidden)]
@@ -467,6 +467,9 @@ pub struct TextSystem {
     pub glyph_cache: glyph_cache::GlyphCache,
     /// Device px `[x, y]` the next glyphs glide from their resting pixel ([`Self::set_glide`]).
     glide: [f32; 2],
+    /// Device px a layout px spans, which whole-layout-px baselines snap to
+    /// ([`Self::set_layout_scale`], [`css_baseline`]).
+    layout_scale: f32,
     /// How the glyphs placed next draw ([`Self::begin_text`], [`Self::set_emit`]).
     emit: outline::Emit,
     /// Optional outline stroke or drop-shadow mask mode for subsequent glyph placements.

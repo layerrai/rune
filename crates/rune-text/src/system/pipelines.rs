@@ -44,6 +44,7 @@ impl TextSystem {
         let mut h = rune_motion::Fx::default();
         (self.atlas.clock, self.shaped_epoch, self.smoothing, self.apple.pipeline(), self.atlas.lcd).hash(&mut h);
         self.glide.map(f32::to_bits).hash(&mut h);
+        self.layout_scale.to_bits().hash(&mut h);
         self.glyph_effect.map(GlyphEffect::key_bits).hash(&mut h);
         h.finish()
     }

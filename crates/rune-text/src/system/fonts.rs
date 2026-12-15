@@ -211,6 +211,7 @@ impl TextSystem {
             windows: Default::default(),
             glyph_cache: Default::default(),
             glide: [0.0; 2],
+            layout_scale: 1.0,
             emit: outline::Emit::Atlas,
             glyph_effect: None,
             paths: Default::default(),
